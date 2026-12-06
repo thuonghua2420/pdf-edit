@@ -1,34 +1,29 @@
+import { openApplyPagesDialog, redactScopeWarning } from "./applyPagesDialog";
 import { fontInfo, preloadFamily, textFonts } from "./fonts";
-import { icon, type IconName } from "./icons";
+import { icon } from "./icons";
 import {
+  detachFromGroup,
   duplicateOverlay,
   insertBlankPage,
+  isBoxType,
   removeAllOverlays,
   removeOverlay,
+  removeOverlayGroup,
   reorderOverlay,
   requestReveal,
+  resolvePageScope,
   reversePages,
   rotatePages,
+  syncOverlayGroup,
   updateDoc,
   updateOverlay,
 } from "./ops";
-import { bus, selectedOverlay, state, totalOverlayCount } from "./state";
+import { TYPE_INFO } from "./overlayRender";
+import { bus, groupMembers, selectedOverlay, selectedPageIdsInOrder, state, totalOverlayCount } from "./state";
 import type { OverlayType } from "./types";
-import { escapeHtml, formatBytes } from "./util";
+import { toast } from "./ui";
+import { escapeHtml, formatBytes, formatPageRange, storageSet } from "./util";
 import { editSelectedText } from "./viewer";
-
-const TYPE_INFO: Record<OverlayType, { label: string; icon: IconName; hint: string }> = {
-  text: { label: "Văn bản", icon: "type", hint: "Nhấp đúp vào chữ trên trang để sửa nội dung." },
-  highlight: { label: "Tô sáng", icon: "highlighter", hint: "Kéo trên trang để tô sáng — nội dung bên dưới vẫn đọc được." },
-  cover: { label: "Che nội dung", icon: "square", hint: "Kéo để phủ một vùng. Nội dung gốc vẫn nằm trong file — dùng “Che vĩnh viễn” nếu cần xóa thật." },
-  redact: { label: "Che vĩnh viễn", icon: "eye-off", hint: "Khi xuất PDF, mọi chữ, ảnh và nét vẽ dưới vùng này sẽ bị xóa hẳn khỏi file." },
-  pen: { label: "Bút vẽ", icon: "pencil", hint: "Giữ chuột và vẽ tự do trên trang." },
-  rect: { label: "Hình chữ nhật", icon: "square", hint: "Kéo để vẽ. Giữ Shift để vẽ hình vuông." },
-  ellipse: { label: "Hình elip", icon: "circle", hint: "Kéo để vẽ. Giữ Shift để vẽ hình tròn." },
-  line: { label: "Đường thẳng", icon: "minus", hint: "Kéo để vẽ. Giữ Shift để khóa góc 45°." },
-  arrow: { label: "Mũi tên", icon: "arrow-up-right", hint: "Kéo để vẽ. Giữ Shift để khóa góc 45°." },
-  image: { label: "Hình ảnh", icon: "image", hint: "Kéo để di chuyển, kéo góc dưới phải để đổi kích thước." },
-};
 
 const TEXT_PRESETS = ["#111827", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#2563eb", "#7c3aed", "#ffffff"];
 const HIGHLIGHT_PRESETS = ["#fde047", "#86efac", "#f9a8d4", "#93c5fd", "#fdba74", "#c4b5fd"];
@@ -196,12 +191,12 @@ function specHtml(spec: Spec) {
 
 // ------------------------------------------------------------ doc settings
 
-function switchHtml(path: string, checked: boolean, label: string) {
+function switchHtml(path: string, checked: boolean, label: string, kind: "doc" | "pref" = "doc") {
   return `
     <label class="switch-row">
       <span>${label}</span>
       <span class="switch">
-        <input type="checkbox" data-doc="${path}" data-kind="check" ${checked ? "checked" : ""} />
+        <input type="checkbox" data-${kind}="${path}" ${kind === "doc" ? 'data-kind="check"' : ""} ${checked ? "checked" : ""} />
         <i></i>
       </span>
     </label>`;
@@ -296,6 +291,75 @@ function documentPanel() {
     </div>`;
 }
 
+function drawScopeCard(type: OverlayType) {
+  const count = state.pages.length;
+  const selectedCount = selectedPageIdsInOrder().length;
+  const { mode, from, to, text } = state.drawScope;
+  const option = (value: typeof mode, label: string, disabled = false) =>
+    `<option value="${value}" ${mode === value ? "selected" : ""} ${disabled ? "disabled" : ""}>${label}</option>`;
+
+  return `
+    <section class="card">
+      <header><h3>${icon("files", 16)} Phạm vi áp dụng</h3></header>
+      <select data-scope="mode" aria-label="Phạm vi áp dụng">
+        ${option("single", "Chỉ trang đang vẽ")}
+        ${option("all", `Tất cả ${count} trang`)}
+        ${option("range", "Từ trang … đến trang …")}
+        ${option("odd", "Trang lẻ")}
+        ${option("even", "Trang chẵn")}
+        ${option("selected", `Các trang đang chọn (${selectedCount})`, selectedCount <= 1)}
+        ${option("custom", "Tùy chọn…")}
+      </select>
+      ${mode === "range" ? `
+        <div class="field-pair">
+          <label class="field"><span class="field-label">Từ trang</span><input type="number" data-scope="from" min="1" max="${count}" value="${Number.isFinite(from) ? from : ""}" /></label>
+          <label class="field"><span class="field-label">Đến trang</span><input type="number" data-scope="to" min="1" max="${count}" value="${Number.isFinite(to) ? to : ""}" /></label>
+        </div>` : ""}
+      ${mode === "custom" ? `<input type="text" data-scope="text" aria-label="Phạm vi tùy chọn" placeholder="VD: 1-3, 5, 8-" value="${escapeHtml(text)}" />` : ""}
+      <p data-scope-preview aria-live="polite"></p>
+      ${type === "redact" ? `<p class="callout warn">${icon("shield", 16)}<span>${redactScopeWarning}</span></p>` : ""}
+    </section>`;
+}
+
+function refreshDrawScopePreview() {
+  const preview = root.querySelector<HTMLElement>("[data-scope-preview]");
+  if (!preview) {
+    return;
+  }
+  const { mode, ...scope } = state.drawScope;
+  const ids = mode === "single" ? [] : resolvePageScope({ mode, ...scope });
+  if (!ids) {
+    preview.className = "field-error";
+    preview.textContent = `Phạm vi không hợp lệ (1–${state.pages.length})`;
+    return;
+  }
+
+  const count = ids.length + Number(!ids.includes(state.activePageId));
+  preview.className = "hint";
+  preview.innerHTML = `Mỗi vùng vẽ sẽ xuất hiện trên <b>${count}</b> trang (cùng vị trí theo tỉ lệ trang).`;
+}
+
+function groupCard(groupId: string) {
+  const members = groupMembers(groupId);
+  const count = members.length;
+  if (count < 2) {
+    return "";
+  }
+
+  return `
+    <section class="card">
+      <header><h3>${icon("layers", 16)} Trên nhiều trang</h3></header>
+      <p class="hint">Vùng này có trên <b>${count}</b> trang (${formatPageRange(members.map(({ index }) => index))}).</p>
+      ${switchHtml("groupSync", state.groupSync, "Đồng bộ thay đổi cho mọi trang", "pref")}
+      <div class="action-grid">
+        <button class="btn wide" data-act="apply-pages">${icon("files", 16)} Đổi phạm vi trang…</button>
+        ${state.groupSync ? "" : `<button class="btn wide" data-act="sync-group">Đồng bộ ngay</button>`}
+        <button class="btn wide" data-act="ungroup">Tách khỏi nhóm</button>
+        <button class="btn danger wide" data-act="delete-group">${icon("trash", 16)} Xóa trên tất cả ${count} trang</button>
+      </div>
+    </section>`;
+}
+
 function overlayPanel(type: OverlayType, selected: boolean) {
   const info = TYPE_INFO[type];
   const fields = SPECS[type].map(specHtml).join("");
@@ -323,10 +387,13 @@ function overlayPanel(type: OverlayType, selected: boolean) {
                 <button class="btn" data-act="front">${icon("bring-to-front", 16)} Lên trên</button>
                 <button class="btn" data-act="back">${icon("send-to-back", 16)} Xuống dưới</button>
                 <button class="btn danger" data-act="delete">${icon("trash", 16)} Xóa</button>
+                <button class="btn wide" data-act="apply-pages">${icon("files", 16)} Áp dụng nhiều trang…</button>
               </div>
             </section>`
           : ""
       }
+      ${selection?.overlay.groupId ? groupCard(selection.overlay.groupId) : ""}
+      ${!selected && isBoxType(type) ? drawScopeCard(type) : ""}
     </div>`;
 }
 
@@ -355,6 +422,7 @@ function render() {
     root.innerHTML = editTextPanel();
   } else if (type) {
     root.innerHTML = overlayPanel(type, selected);
+    refreshDrawScopePreview();
   } else {
     root.innerHTML = documentPanel();
   }
@@ -431,7 +499,26 @@ async function onAction(action: string) {
       if (selection) reorderOverlay(selection.page.id, selection.overlay.id, "back");
       break;
     case "delete":
-      if (selection) removeOverlay(selection.page.id, selection.overlay.id);
+      if (selection) {
+        const remaining = removeOverlay(selection.page.id, selection.overlay.id);
+        if (selection.overlay.groupId) {
+          toast(remaining
+            ? `Đã xóa ở trang này. Vùng còn trên ${remaining} trang khác (Shift+Del để xóa tất cả).`
+            : "Đã xóa ở trang này.");
+        }
+      }
+      break;
+    case "apply-pages":
+      if (selection) openApplyPagesDialog(selection.page.id, selection.overlay.id);
+      break;
+    case "sync-group":
+      if (selection) syncOverlayGroup(selection.page.id, selection.overlay.id);
+      break;
+    case "ungroup":
+      if (selection) detachFromGroup(selection.page.id, selection.overlay.id);
+      break;
+    case "delete-group":
+      if (selection?.overlay.groupId) removeOverlayGroup(selection.overlay.groupId);
       break;
     case "edit-text-content":
       editSelectedText();
@@ -456,6 +543,17 @@ export function initInspector(container: HTMLElement) {
 
   root.addEventListener("input", (event) => {
     const element = event.target as HTMLElement;
+    const scope = element.dataset.scope;
+    if (scope) {
+      const input = element as HTMLInputElement;
+      if (scope === "from" || scope === "to") {
+        state.drawScope[scope] = input.valueAsNumber;
+      } else if (scope === "text") {
+        state.drawScope.text = input.value;
+      }
+      refreshDrawScopePreview();
+      return;
+    }
     if (element.dataset.kind === "choice" || element.dataset.kind === "toggle") {
       return;
     }
@@ -485,7 +583,18 @@ export function initInspector(container: HTMLElement) {
 
   root.addEventListener("change", (event) => {
     const element = event.target as HTMLElement;
-    if (element.dataset.kind === "font" && element.dataset.prop) {
+    if (element.dataset.scope === "mode") {
+      state.drawScope.mode = (element as HTMLSelectElement).value as typeof state.drawScope.mode;
+      if (state.drawScope.mode === "range") {
+        state.drawScope.from = 1;
+        state.drawScope.to = state.pages.length;
+      }
+      render();
+    } else if (element.dataset.pref === "groupSync") {
+      state.groupSync = (element as HTMLInputElement).checked;
+      storageSet("pdf.groupSync", state.groupSync);
+      render();
+    } else if (element.dataset.kind === "font" && element.dataset.prop) {
       const family = (element as HTMLSelectElement).value;
       void preloadFamily(family).then(() => {
         applyOverlayProp("family", family);
@@ -547,6 +656,7 @@ export function initInspector(container: HTMLElement) {
   });
 
   bus.on(["selection", "tool", "pages", "doc"], render);
+  bus.on("active", refreshDrawScopePreview);
   bus.on("ui", () => {
     // Danh sách font nạp xong -> dựng lại để hiện đủ lựa chọn (không dựng lại khi đang gõ)
     if (!root.contains(document.activeElement)) {

@@ -1,8 +1,22 @@
 import { fontCss, textBox } from "./fonts";
 import { pointsBounds } from "./geo";
+import type { IconName } from "./icons";
 import { state } from "./state";
-import type { Overlay } from "./types";
+import type { Overlay, OverlayType } from "./types";
 import { escapeHtml } from "./util";
+
+export const TYPE_INFO: Record<OverlayType, { label: string; icon: IconName; hint: string }> = {
+  text: { label: "Văn bản", icon: "type", hint: "Nhấp đúp vào chữ trên trang để sửa nội dung." },
+  highlight: { label: "Tô sáng", icon: "highlighter", hint: "Kéo trên trang để tô sáng — nội dung bên dưới vẫn đọc được." },
+  cover: { label: "Che nội dung", icon: "square", hint: "Kéo để phủ một vùng. Nội dung gốc vẫn nằm trong file — dùng “Che vĩnh viễn” nếu cần xóa thật." },
+  redact: { label: "Che vĩnh viễn", icon: "eye-off", hint: "Khi xuất PDF, mọi chữ, ảnh và nét vẽ dưới vùng này sẽ bị xóa hẳn khỏi file." },
+  pen: { label: "Bút vẽ", icon: "pencil", hint: "Giữ chuột và vẽ tự do trên trang." },
+  rect: { label: "Hình chữ nhật", icon: "square", hint: "Kéo để vẽ. Giữ Shift để vẽ hình vuông." },
+  ellipse: { label: "Hình elip", icon: "circle", hint: "Kéo để vẽ. Giữ Shift để vẽ hình tròn." },
+  line: { label: "Đường thẳng", icon: "minus", hint: "Kéo để vẽ. Giữ Shift để khóa góc 45°." },
+  arrow: { label: "Mũi tên", icon: "arrow-up-right", hint: "Kéo để vẽ. Giữ Shift để khóa góc 45°." },
+  image: { label: "Hình ảnh", icon: "image", hint: "Kéo để di chuyển, kéo góc dưới phải để đổi kích thước." },
+};
 
 export const ARROW_ANGLE = (24 * Math.PI) / 180;
 /** Chiều dài đầu mũi tên (pt) theo độ dày nét. */
@@ -44,7 +58,7 @@ export function arrowShaftEnd(x1: number, y1: number, x2: number, y2: number, le
 }
 
 export function overlayHtml(overlay: Overlay, W: number, H: number, scale: number, options: RenderOptions) {
-  const classes = `ov ov-${overlay.type} ${options.selected ? "selected" : ""} ${options.interactive ? "" : "ov-static"}`;
+  const classes = `ov ov-${overlay.type} ${options.selected ? "selected" : ""} ${options.interactive ? "" : "ov-static"}${options.selected && overlay.groupId ? " ov-grouped" : ""}`;
   const idAttr = options.interactive ? `data-ov="${overlay.id}"` : "";
   const handleHtml = (names: string[]) =>
     options.selected && options.interactive

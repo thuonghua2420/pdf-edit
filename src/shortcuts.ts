@@ -10,6 +10,7 @@ import {
   nudgeSelected,
   pasteOverlay,
   removeOverlay,
+  removeOverlayGroup,
   requestReveal,
   selectAllPages,
   setActivePage,
@@ -110,6 +111,7 @@ export function openShortcutsDialog() {
           ["Ctrl V", "Dán đối tượng / ảnh"],
           ["Ctrl D", "Nhân bản đối tượng"],
           ["Del", "Xóa đối tượng / trang"],
+          ["Shift Del", "Xóa đối tượng trên mọi trang (nhóm)"],
           ["← ↑ → ↓", "Nhích đối tượng 1px"],
           ["Shift + ←↑→↓", "Nhích 10px"],
           ["Enter", "Sửa chữ đang chọn"],
@@ -234,7 +236,17 @@ export function initShortcuts() {
         const selection = selectedOverlay();
         if (selection) {
           event.preventDefault();
-          removeOverlay(selection.page.id, selection.overlay.id);
+          const groupId = selection.overlay.groupId;
+          if (event.key === "Delete" && event.shiftKey && groupId) {
+            removeOverlayGroup(groupId);
+          } else {
+            const remaining = removeOverlay(selection.page.id, selection.overlay.id);
+            if (groupId) {
+              toast(remaining
+                ? `Đã xóa ở trang này. Vùng còn trên ${remaining} trang khác (Shift+Del để xóa tất cả).`
+                : "Đã xóa ở trang này.");
+            }
+          }
         } else if ((event.target as HTMLElement).closest?.(".thumb-list") && state.selectedPageIds.size) {
           event.preventDefault();
           deletePages([...state.selectedPageIds]);

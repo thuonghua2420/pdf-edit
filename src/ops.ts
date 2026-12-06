@@ -1,15 +1,18 @@
 import { rotateOverlayCW } from "./geo";
 import {
+  beginGesture,
   bus,
   commit,
   getPage,
+  groupMembers,
   pageDims,
   pushHistory,
+  selectedOverlay,
   selectedPageIdsInOrder,
   state,
 } from "./state";
-import type { Overlay, OverlayType, PageItem, Rot, ToolId } from "./types";
-import { clamp, uid } from "./util";
+import type { BoxOverlay, Overlay, OverlayType, PageItem, PageScope, Rot, ToolId } from "./types";
+import { clamp, parsePageRange, uid } from "./util";
 
 // -------------------------------------------------------------- tool & view
 
@@ -18,6 +21,7 @@ export function setTool(tool: ToolId) {
     return;
   }
   state.tool = tool;
+  state.drawScope.mode = "single";
   if (tool !== "select") {
     state.selected = null;
     bus.emit("selection");
@@ -105,6 +109,41 @@ export function selectParity(parity: "odd" | "even") {
       .map((page) => page.id),
   );
   bus.emit("selection");
+}
+
+export function resolvePageScope(scope: PageScope): string[] | null {
+  const count = state.pages.length;
+  let pages: string[];
+  switch (scope.mode) {
+    case "all":
+      pages = state.pages.map((page) => page.id);
+      break;
+    case "odd":
+    case "even":
+      pages = state.pages.filter((_, index) => index % 2 === (scope.mode === "odd" ? 0 : 1)).map((page) => page.id);
+      break;
+    case "range": {
+      const { from, to } = scope;
+      if (![from, to].every((value) => Number.isInteger(value) && value >= 1 && value <= count)) {
+        return null;
+      }
+      pages = state.pages.slice(Math.min(from, to) - 1, Math.max(from, to)).map((page) => page.id);
+      break;
+    }
+    case "selected":
+      pages = selectedPageIdsInOrder();
+      break;
+    case "custom": {
+      const indexes = parsePageRange(scope.text, count);
+      if (!indexes) {
+        return null;
+      }
+      const selected = new Set(indexes);
+      pages = state.pages.filter((_, index) => selected.has(index)).map((page) => page.id);
+      break;
+    }
+  }
+  return pages.length ? pages : null;
 }
 
 /** Các trang mà thao tác nên áp dụng: tập đang chọn, hoặc trang đang xem. */
@@ -261,6 +300,155 @@ export function addOverlay(pageId: string, overlay: Overlay, options: { select?:
   }, "pages", "selection");
 }
 
+export const isBoxType = (type: OverlayType): type is BoxOverlay["type"] =>
+  type === "cover" || type === "redact" || type === "highlight";
+
+const isBoxOverlay = (overlay: Overlay): overlay is BoxOverlay => isBoxType(overlay.type);
+
+function copyGroupState(source: Overlay, member: Overlay) {
+  Object.assign(member, structuredClone(source), { id: member.id, groupId: source.groupId });
+}
+
+function placeGroupCopies(source: Overlay, sourcePageId: string, targetIds: string[]) {
+  const targets = new Set(targetIds);
+  const groupId = source.groupId;
+  let added = 0;
+  let updated = 0;
+  let removed = 0;
+
+  for (const page of state.pages) {
+    if (page.id === sourcePageId) {
+      page.overlays = page.overlays.filter((overlay) => overlay.groupId !== groupId || overlay === source);
+      continue;
+    }
+
+    let member = page.overlays.find((overlay) => overlay.groupId === groupId);
+    if (!targets.has(page.id)) {
+      if (member) {
+        page.overlays = page.overlays.filter((overlay) => overlay.groupId !== groupId);
+        removed += 1;
+      }
+      continue;
+    }
+
+    if (member) {
+      page.overlays = page.overlays.filter((overlay) => overlay.groupId !== groupId || overlay === member);
+    } else if (isBoxOverlay(source)) {
+      member = page.overlays.find((overlay) =>
+        !overlay.groupId && isBoxOverlay(overlay) && overlay.type === source.type
+        && Math.abs(overlay.x - source.x) <= 0.002 && Math.abs(overlay.y - source.y) <= 0.002
+        && Math.abs(overlay.w - source.w) <= 0.002 && Math.abs(overlay.h - source.h) <= 0.002,
+      );
+    }
+
+    if (member) {
+      copyGroupState(source, member);
+      updated += 1;
+    } else {
+      page.overlays.push({ ...structuredClone(source), id: uid() });
+      added += 1;
+    }
+  }
+  return { added, updated, removed };
+}
+
+export function applyOverlayToPages(pageId: string, id: string, targetIds: string[]) {
+  const source = getPage(pageId)?.overlays.find((overlay) => overlay.id === id);
+  if (!source) {
+    return null;
+  }
+  if (!source.groupId && !targetIds.some((targetId) => targetId !== pageId && getPage(targetId))) {
+    return { total: 1, added: 0, updated: 0, removed: 0 };
+  }
+  const gesture = beginGesture();
+  source.groupId ??= uid();
+  const result = placeGroupCopies(source, pageId, targetIds);
+  const total = groupMembers(source.groupId).length;
+  if (gesture.end()) {
+    if (state.selected && !selectedOverlay()) {
+      state.selected = null;
+    }
+    bus.emit("pages", "selection");
+  }
+  return { total, ...result };
+}
+
+export function addOverlayOnPages(pageId: string, overlay: Overlay, targetIds: string[], options: { select?: boolean } = {}): number {
+  const page = getPage(pageId);
+  if (!page) {
+    return 0;
+  }
+  const targets = new Set(targetIds);
+  const hasTargets = state.pages.some((item) => item.id !== pageId && targets.has(item.id));
+  let total = 1;
+  commit(() => {
+    page.overlays.push(overlay);
+    if (hasTargets) {
+      overlay.groupId = uid();
+      const { added, updated } = placeGroupCopies(overlay, pageId, targetIds);
+      total += added + updated;
+    } else {
+      delete overlay.groupId;
+    }
+    if (options.select !== false) {
+      state.selected = { pageId, id: overlay.id };
+    }
+  }, "pages", "selection");
+  return total;
+}
+
+export function removeOverlayGroup(groupId: string): number {
+  const members = groupMembers(groupId);
+  if (!members.length) {
+    return 0;
+  }
+  commit(() => {
+    if (selectedOverlay()?.overlay.groupId === groupId) {
+      state.selected = null;
+    }
+    for (const page of new Set(members.map((member) => member.page))) {
+      page.overlays = page.overlays.filter((overlay) => overlay.groupId !== groupId);
+    }
+  }, "pages", "selection");
+  return members.length;
+}
+
+export function detachFromGroup(pageId: string, id: string) {
+  const overlay = getPage(pageId)?.overlays.find((item) => item.id === id);
+  if (overlay?.groupId) {
+    commit(() => { delete overlay.groupId; }, "pages");
+  }
+}
+
+export function syncOverlayGroup(pageId: string, id: string) {
+  const source = getPage(pageId)?.overlays.find((item) => item.id === id);
+  if (!source?.groupId) {
+    return;
+  }
+  const members = groupMembers(source.groupId).filter(({ overlay }) => overlay !== source);
+  if (members.length) {
+    commit(() => {
+      for (const { overlay } of members) {
+        copyGroupState(source, overlay);
+      }
+    }, "pages");
+  }
+}
+
+export function propagateGroup(pageId: string, id: string) {
+  if (!state.groupSync) {
+    return;
+  }
+  const source = getPage(pageId)?.overlays.find((item) => item.id === id);
+  if (source?.groupId) {
+    for (const { overlay } of groupMembers(source.groupId)) {
+      if (overlay !== source) {
+        copyGroupState(source, overlay);
+      }
+    }
+  }
+}
+
 export function selectOverlay(pageId: string, id: string) {
   if (state.selected?.id === id && state.selected.pageId === pageId) {
     return;
@@ -289,7 +477,7 @@ export function updateOverlay(pageId: string, id: string, patch: Partial<Overlay
     return;
   }
 
-  const key = `${id}:${Object.keys(patch).sort().join(",")}`;
+  const key = `${id}:${state.groupSync}:${Object.keys(patch).sort().join(",")}`;
   const now = performance.now();
   if (key !== lastCoalesceKey || now - lastCoalesceAt > 700) {
     pushHistory();
@@ -298,20 +486,24 @@ export function updateOverlay(pageId: string, id: string, patch: Partial<Overlay
   lastCoalesceAt = now;
 
   Object.assign(overlay, patch);
+  propagateGroup(pageId, id);
   bus.emit("props");
 }
 
-export function removeOverlay(pageId: string, id: string) {
+export function removeOverlay(pageId: string, id: string): number {
   const page = getPage(pageId);
-  if (!page) {
-    return;
+  const overlay = page?.overlays.find((item) => item.id === id);
+  if (!page || !overlay) {
+    return 0;
   }
+  const groupId = overlay.groupId;
   commit(() => {
-    page.overlays = page.overlays.filter((overlay) => overlay.id !== id);
+    page.overlays = page.overlays.filter((item) => item.id !== id);
     if (state.selected?.id === id) {
       state.selected = null;
     }
   }, "pages", "selection");
+  return groupId ? groupMembers(groupId).length : 0;
 }
 
 export function duplicateOverlay(pageId: string, id: string) {
@@ -322,6 +514,7 @@ export function duplicateOverlay(pageId: string, id: string) {
   }
   const copy = structuredClone(overlay);
   copy.id = uid();
+  delete copy.groupId;
   shiftOverlay(copy, 0.02, 0.02);
   addOverlay(pageId, copy);
 }
@@ -385,6 +578,7 @@ export function pasteOverlay() {
   }
   const copy = structuredClone(clipboard);
   copy.id = uid();
+  delete copy.groupId;
   shiftOverlay(copy, 0.02, 0.02);
   addOverlay(targetId, copy);
   return true;
@@ -420,7 +614,13 @@ export function updateDoc(key: string, fn: (doc: typeof state.doc) => void) {
   bus.emit("props");
 }
 
+let lastNudgeKey = "";
 let lastNudgeAt = 0;
+
+bus.on("history", () => {
+  lastCoalesceKey = "";
+  lastNudgeKey = "";
+});
 
 /** Dịch overlay đang chọn bằng phím mũi tên (đơn vị px màn hình). */
 export function nudgeSelected(dxPx: number, dyPx: number) {
@@ -432,13 +632,16 @@ export function nudgeSelected(dxPx: number, dyPx: number) {
   if (!page || !overlay) {
     return false;
   }
+  const key = `${overlay.id}:${state.groupSync}`;
   const now = performance.now();
-  if (now - lastNudgeAt > 700) {
+  if (key !== lastNudgeKey || now - lastNudgeAt > 700) {
     pushHistory();
   }
+  lastNudgeKey = key;
   lastNudgeAt = now;
   const dims = pageDims(page);
   shiftOverlay(overlay, dxPx / (state.scale * dims.w), dyPx / (state.scale * dims.h));
+  propagateGroup(page.id, overlay.id);
   bus.emit("props");
   return true;
 }

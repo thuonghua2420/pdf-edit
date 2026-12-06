@@ -952,6 +952,10 @@ kbd {
   border-radius: 2px;
 }
 
+.ov.selected.ov-grouped {
+  outline-style: dashed;
+}
+
 .ov-text.editing {
   outline: 1.5px dashed var(--accent);
   cursor: text;
@@ -1932,6 +1936,23 @@ input[type="color"] {
 
 .scope-item input[type="radio"] {
   accent-color: var(--accent);
+}
+
+.scope-item > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scope-item input[type="number"] {
+  width: 64px;
+  height: 30px;
+  padding: 0 7px;
+}
+
+.scope-range {
+  flex-wrap: wrap;
+  gap: 6px 8px;
 }
 
 .scope-item input[type="text"] {

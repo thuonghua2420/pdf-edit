@@ -18,7 +18,14 @@ export type ToolId =
 type OverlayBase = {
   id: string;
   opacity: number;
+  /** Chung cho các bản sao trên nhiều trang. */
+  groupId?: string;
 };
+
+export type PageScopeMode = "all" | "range" | "odd" | "even" | "selected" | "custom";
+
+/** from và to là số trang, bắt đầu từ 1. */
+export type PageScope = { mode: PageScopeMode; from: number; to: number; text: string };
 
 /** Toạ độ x, y chuẩn hoá (0..1) theo trang đang hiển thị; kích thước chữ & nét tính theo pt. */
 export type TextOverlay = OverlayBase & {

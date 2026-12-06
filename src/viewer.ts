@@ -3,15 +3,19 @@ import { LINE_HEIGHT, fontEpoch } from "./fonts";
 import { moveOverlay, normalizeRect, smoothStroke } from "./geo";
 import {
   addOverlay,
+  addOverlayOnPages,
   clearSelection,
+  isBoxType,
   makeOverlay,
+  propagateGroup,
+  resolvePageScope,
   selectOverlay,
   setActivePage,
   setTool,
   setZoomMode,
   zoomBy,
 } from "./ops";
-import { overlayHtml } from "./overlayRender";
+import { overlayHtml, TYPE_INFO } from "./overlayRender";
 import { getTextItems, renderPage, type RenderHandle } from "./pdfEngine";
 import {
   beginGesture,
@@ -23,6 +27,7 @@ import {
 } from "./state";
 import { openTextEditBubble } from "./textEdit";
 import type { Overlay, PageItem, PdfTextItem, ToolId } from "./types";
+import { toast } from "./ui";
 import { clamp, rafThrottle } from "./util";
 
 const PAD = 36;
@@ -417,7 +422,7 @@ function pointOnSheet(event: PointerEvent, sheet: HTMLElement, clampToPage = tru
 type Drag =
   | { kind: "move"; pageId: string; id: string; original: Overlay; start: { x: number; y: number }; gesture: ReturnType<typeof beginGesture> }
   | { kind: "box"; pageId: string; id: string; original: Overlay; handle: string; gesture: ReturnType<typeof beginGesture> }
-  | { kind: "point"; pageId: string; id: string; handle: string; gesture: ReturnType<typeof beginGesture> }
+  | { kind: "point"; pageId: string; id: string; original: Overlay; handle: string; gesture: ReturnType<typeof beginGesture> }
   | { kind: "scale"; pageId: string; id: string; original: Overlay; pivot: { x: number; y: number }; startDistance: number; gesture: ReturnType<typeof beginGesture> }
   | { kind: "draw"; pageId: string; tool: ToolId; start: { x: number; y: number } };
 
@@ -474,7 +479,7 @@ function onPointerDown(event: PointerEvent) {
       const handle = handleEl.dataset.handle ?? "";
       const gesture = beginGesture();
       if (handle === "p1" || handle === "p2") {
-        drag = { kind: "point", pageId: page.id, id: overlay.id, handle, gesture };
+        drag = { kind: "point", pageId: page.id, id: overlay.id, original: structuredClone(overlay), handle, gesture };
       } else if (handle === "scale") {
         const pivot = { x: (overlay as { x: number }).x, y: (overlay as { y: number }).y };
         const bounds = sheet.getBoundingClientRect();
@@ -639,7 +644,6 @@ function onPointerMove(event: PointerEvent) {
   }
 
   flushOverlays(drag.pageId);
-  bus.emit("props");
 }
 
 function snapAngle(
@@ -671,6 +675,10 @@ function onPointerUp(event: PointerEvent) {
   }
 
   if (finished.kind !== "draw") {
+    const overlay = findOverlay(finished.pageId, finished.id);
+    if (state.groupSync && overlay?.groupId && JSON.stringify(overlay) !== JSON.stringify(finished.original)) {
+      propagateGroup(finished.pageId, finished.id);
+    }
     if (finished.gesture.end()) {
       bus.emit("pages");
     }
@@ -700,7 +708,21 @@ function onPointerUp(event: PointerEvent) {
     return;
   }
 
-  const keepSelected = !(draft.type === "pen" || draft.type === "highlight" || draft.type === "cover" || draft.type === "redact");
+  const box = isBoxType(draft.type);
+  const { mode, ...scope } = state.drawScope;
+  if (box && mode !== "single") {
+    const ids = resolvePageScope({ mode, ...scope });
+    if (ids) {
+      const count = addOverlayOnPages(finished.pageId, draft, ids, { select: false });
+      toast(`Đã thêm “${TYPE_INFO[draft.type].label}” trên ${count} trang — Ctrl+Z để hoàn tác.`, "success");
+    } else {
+      addOverlay(finished.pageId, draft, { select: false });
+      toast(`Phạm vi không hợp lệ (1–${state.pages.length}). Chỉ thêm vùng trên trang đang vẽ.`, "error");
+    }
+    return;
+  }
+
+  const keepSelected = !(draft.type === "pen" || box);
   addOverlay(finished.pageId, draft, { select: keepSelected });
 }
 
@@ -796,8 +818,9 @@ export function finishInlineEdit() {
     if (state.selected?.id === overlay.id) {
       state.selected = null;
     }
-  } else {
+  } else if (overlay.text !== text) {
     overlay.text = text;
+    propagateGroup(current.pageId, current.id);
   }
 
   current.gesture.end();

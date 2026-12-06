@@ -103,6 +103,20 @@ export function parsePageRange(input: string, pageCount: number): number[] | nul
   return result.length ? result : null;
 }
 
+export function formatPageRange(indexes: number[]): string {
+  const pages = [...new Set(indexes)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < pages.length; i += 1) {
+    const first = pages[i] + 1;
+    while (pages[i + 1] === pages[i] + 1) {
+      i += 1;
+    }
+    const last = pages[i] + 1;
+    ranges.push(first === last ? String(first) : `${first}-${last}`);
+  }
+  return ranges.join(", ");
+}
+
 export function hexToRgb01(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");
   const full = clean.length === 3

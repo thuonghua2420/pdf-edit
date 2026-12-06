@@ -5,6 +5,7 @@ import type {
   Overlay,
   OverlayType,
   PageItem,
+  PageScope,
   SourcePdf,
   ToolId,
   ZoomMode,
@@ -102,6 +103,8 @@ export const state = {
   anchorPageId: "",
   selected: null as { pageId: string; id: string } | null,
   tool: "select" as ToolId,
+  drawScope: { mode: "single", from: 1, to: 1, text: "" } as Omit<PageScope, "mode"> & { mode: "single" | PageScope["mode"] },
+  groupSync: storageGet("pdf.groupSync", true),
   defaults: defaultToolOptions(),
   zoomMode: "fit-width" as ZoomMode,
   /** Hệ số zoom thủ công: số px CSS trên mỗi pt. */
@@ -151,6 +154,12 @@ export function selectedOverlay(): { page: PageItem; overlay: Overlay } | null {
   const page = getPage(state.selected.pageId);
   const overlay = page?.overlays.find((item) => item.id === state.selected?.id);
   return page && overlay ? { page, overlay } : null;
+}
+
+export function groupMembers(groupId: string): { page: PageItem; overlay: Overlay; index: number }[] {
+  return state.pages.flatMap((page, index) =>
+    page.overlays.filter((overlay) => overlay.groupId === groupId).map((overlay) => ({ page, overlay, index })),
+  );
 }
 
 export const totalOverlayCount = () =>
