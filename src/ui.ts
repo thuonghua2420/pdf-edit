@@ -65,11 +65,61 @@ type ModalOptions = {
   onClose?: () => void;
 };
 
+export function attachSheetSwipe(sheet: HTMLElement, handle: HTMLElement | null, onClose: () => void) {
+  if (!handle) {
+    return;
+  }
+  let startY = 0;
+  let deltaY = 0;
+  let tracking = false;
+
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" || window.innerWidth > 768) {
+      return;
+    }
+    if ((event.target as HTMLElement).closest("button, input, select, textarea, a")) {
+      return;
+    }
+    tracking = true;
+    startY = event.clientY;
+    deltaY = 0;
+    sheet.style.transition = "none";
+    handle.setPointerCapture?.(event.pointerId);
+  });
+
+  handle.addEventListener("pointermove", (event) => {
+    if (!tracking) {
+      return;
+    }
+    deltaY = Math.max(0, event.clientY - startY);
+    sheet.style.transform = `translateY(${deltaY}px)`;
+  });
+
+  const end = (event: PointerEvent) => {
+    if (!tracking) {
+      return;
+    }
+    tracking = false;
+    if (handle.hasPointerCapture?.(event.pointerId)) {
+      handle.releasePointerCapture(event.pointerId);
+    }
+    sheet.style.transition = "";
+    sheet.style.transform = "";
+    if (deltaY > 72) {
+      onClose();
+    }
+  };
+
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+
 export function openModal(options: ModalOptions): ModalHandle {
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML = `
     <div class="modal ${options.className ?? ""}" role="dialog" aria-modal="true" aria-label="${escapeHtml(options.title)}" style="${options.width ? `--modal-width:${options.width}px` : ""}">
+      <div class="sheet-grabber" aria-hidden="true"></div>
       <header class="modal-header">
         <div>
           <h2>${escapeHtml(options.title)}</h2>
@@ -93,7 +143,7 @@ export function openModal(options: ModalOptions): ModalHandle {
     closed = true;
     document.removeEventListener("keydown", onKey, true);
     backdrop.classList.add("leaving");
-    window.setTimeout(() => backdrop.remove(), 160);
+    window.setTimeout(() => backdrop.remove(), 180);
     options.onClose?.();
     previousFocus?.focus?.();
   };
@@ -106,19 +156,26 @@ export function openModal(options: ModalOptions): ModalHandle {
   };
   document.addEventListener("keydown", onKey, true);
 
-  backdrop.addEventListener("mousedown", (event) => {
+  backdrop.addEventListener("pointerdown", (event) => {
     if (event.target === backdrop) {
       close();
     }
   });
   backdrop.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", close));
+  attachSheetSwipe(modalEl, modalEl.querySelector(".modal-header"), close);
+  attachSheetSwipe(modalEl, modalEl.querySelector(".sheet-grabber"), close);
 
   const handle = { el: modalEl, close };
   options.onMount?.(handle);
 
+  const isTouch = window.matchMedia?.("(pointer: coarse)").matches;
   requestAnimationFrame(() => {
     const autofocus = modalEl.querySelector<HTMLElement>("[data-autofocus]");
-    (autofocus ?? modalEl.querySelector<HTMLElement>("input, textarea, select, button.primary"))?.focus();
+    if (autofocus) {
+      autofocus.focus();
+    } else if (!isTouch) {
+      modalEl.querySelector<HTMLElement>("input, textarea, select, button.primary")?.focus();
+    }
   });
 
   return handle;
@@ -220,31 +277,70 @@ export function pickFiles(accept: string, multiple = true) {
 
 // ------------------------------------------------------------------ popover
 
-/** Popover nhỏ neo vào một phần tử; tự đóng khi bấm ra ngoài. */
-export function openPopover(anchor: HTMLElement, html: string, options: { side?: "right" | "below" } = {}) {
+/** Popover nhỏ neo vào một phần tử (hoặc action sheet trên màn hình nhỏ); tự đóng khi bấm ra ngoài. */
+export function openPopover(
+  anchor: HTMLElement | null,
+  html: string,
+  options: { side?: "right" | "below" | "above" | "sheet"; title?: string } = {},
+) {
+  document.querySelector(".popover-backdrop")?.remove();
   document.querySelector(".popover")?.remove();
+
+  const useSheet = options.side === "sheet" || (window.innerWidth <= 768 && options.side !== "below");
+
+  let backdrop: HTMLElement | null = null;
   const popover = document.createElement("div");
-  popover.className = "popover";
-  popover.innerHTML = html;
-  document.body.append(popover);
+  popover.className = useSheet ? "popover popover-sheet" : "popover";
+  popover.innerHTML = useSheet
+    ? `
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      ${options.title ? `<div class="popover-sheet-head"><strong>${escapeHtml(options.title)}</strong><button class="icon-btn" data-pop-close aria-label="Đóng">${icon("x", 18)}</button></div>` : ""}
+      ${html}`
+    : html;
 
-  const rect = anchor.getBoundingClientRect();
-  const popRect = popover.getBoundingClientRect();
-  const side = options.side ?? "right";
-  let left = side === "right" ? rect.right + 10 : rect.left;
-  let top = side === "right" ? rect.top : rect.bottom + 8;
-  left = Math.min(left, window.innerWidth - popRect.width - 12);
-  top = Math.min(top, window.innerHeight - popRect.height - 12);
-  popover.style.left = `${Math.max(12, left)}px`;
-  popover.style.top = `${Math.max(12, top)}px`;
+  if (useSheet) {
+    backdrop = document.createElement("div");
+    backdrop.className = "popover-backdrop";
+    backdrop.append(popover);
+    document.body.append(backdrop);
+  } else {
+    document.body.append(popover);
+    const rect = anchor?.getBoundingClientRect() ?? new DOMRect(window.innerWidth / 2, window.innerHeight / 2, 0, 0);
+    const popRect = popover.getBoundingClientRect();
+    const side = options.side ?? "right";
+    let left = side === "right" ? rect.right + 10 : rect.left;
+    let top = side === "right"
+      ? rect.top
+      : side === "above"
+        ? rect.top - popRect.height - 10
+        : rect.bottom + 8;
+    left = Math.min(left, window.innerWidth - popRect.width - 12);
+    top = Math.min(top, window.innerHeight - popRect.height - 12);
+    popover.style.left = `${Math.max(12, left)}px`;
+    popover.style.top = `${Math.max(12, top)}px`;
+  }
 
+  let closed = false;
   const close = () => {
-    popover.remove();
+    if (closed) {
+      return;
+    }
+    closed = true;
     document.removeEventListener("pointerdown", onOutside, true);
     document.removeEventListener("keydown", onKey, true);
+    if (backdrop) {
+      backdrop.remove();
+    } else {
+      popover.remove();
+    }
   };
   const onOutside = (event: PointerEvent) => {
-    if (!popover.contains(event.target as Node) && !anchor.contains(event.target as Node)) {
+    const target = event.target as Node;
+    if (backdrop && target === backdrop) {
+      close();
+      return;
+    }
+    if (!popover.contains(target) && (!anchor || !anchor.contains(target))) {
       close();
     }
   };
@@ -253,6 +349,13 @@ export function openPopover(anchor: HTMLElement, html: string, options: { side?:
       close();
     }
   };
+
+  if (useSheet) {
+    popover.querySelector("[data-pop-close]")?.addEventListener("click", close);
+    attachSheetSwipe(popover, popover.querySelector(".sheet-grabber"), close);
+    attachSheetSwipe(popover, popover.querySelector(".popover-sheet-head"), close);
+  }
+
   window.setTimeout(() => {
     document.addEventListener("pointerdown", onOutside, true);
     document.addEventListener("keydown", onKey, true);

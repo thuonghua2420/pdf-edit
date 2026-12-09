@@ -1330,6 +1330,7 @@ function contentType(filePath) {
     ".woff2": "font/woff2",
     ".html": "text/html; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
     ".svg": "image/svg+xml",
     ".wasm": "application/wasm",
   }[extension] || "application/octet-stream";
@@ -1344,7 +1345,19 @@ function serveStatic(request, response, pathname) {
     return;
   }
 
-  response.writeHead(200, { "Content-Type": contentType(filePath) });
+  const headers = { "Content-Type": contentType(filePath) };
+  if (requested === "/sw.js") {
+    headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+    headers["Service-Worker-Allowed"] = "/";
+  } else if (requested === "/index.html" || requested === "/manifest.webmanifest") {
+    headers["Cache-Control"] = "no-cache";
+  } else if (requested.startsWith("/assets/")) {
+    headers["Cache-Control"] = "public, max-age=31536000, immutable";
+  } else if (requested.startsWith("/icons/")) {
+    headers["Cache-Control"] = "public, max-age=604800";
+  }
+
+  response.writeHead(200, headers);
   fs.createReadStream(filePath).pipe(response);
 }
 
@@ -1484,6 +1497,7 @@ const server = http.createServer(async (request, response) => {
   sendJson(response, 405, { error: "Method không được hỗ trợ." });
 });
 
-server.listen(port, "127.0.0.1", () => {
-  console.log(`PDF engine listening on http://127.0.0.1:${port}`);
+const host = process.env.PDF_SERVER_HOST || "127.0.0.1";
+server.listen(port, host, () => {
+  console.log(`PDF engine listening on http://${host}:${port}`);
 });

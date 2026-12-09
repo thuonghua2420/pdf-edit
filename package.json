@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node dev.mjs",
     "dev:client": "vite --host 127.0.0.1",
+    "dev:lan": "vite --host 0.0.0.0",
     "dev:server": "node server.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview --host 127.0.0.1",

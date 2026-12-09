@@ -151,6 +151,44 @@ export function downloadBlob(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+let shareSupportCache: boolean | null = null;
+
+export function canShareFiles(): boolean {
+  if (shareSupportCache !== null) {
+    return shareSupportCache;
+  }
+  try {
+    if (typeof navigator === "undefined" || typeof navigator.share !== "function" || typeof navigator.canShare !== "function") {
+      shareSupportCache = false;
+      return false;
+    }
+    const probe = new File([new Uint8Array([37, 80, 68, 70])], "test.pdf", { type: "application/pdf" });
+    shareSupportCache = navigator.canShare({ files: [probe] });
+  } catch {
+    shareSupportCache = false;
+  }
+  return shareSupportCache;
+}
+
+export async function shareFile(blob: Blob, fileName: string): Promise<"shared" | "cancelled" | "unsupported"> {
+  if (!canShareFiles()) {
+    return "unsupported";
+  }
+  const file = new File([blob], fileName, { type: blob.type || "application/octet-stream" });
+  try {
+    if (!navigator.canShare({ files: [file] })) {
+      return "unsupported";
+    }
+    await navigator.share({ files: [file], title: fileName });
+    return "shared";
+  } catch (error) {
+    if ((error as DOMException)?.name === "AbortError") {
+      return "cancelled";
+    }
+    return "unsupported";
+  }
+}
+
 export const stripDiacritics = (value: string) =>
   value
     .normalize("NFD")

@@ -68,6 +68,14 @@ import {
   Settings2,
   Move,
   GripVertical,
+  Share,
+  Share2,
+  EllipsisVertical,
+  Smartphone,
+  WifiOff,
+  SlidersHorizontal,
+  SquareCheck,
+  RefreshCw,
 } from "lucide";
 import type { IconNode } from "lucide";
 
@@ -141,6 +149,14 @@ const registry = {
   settings: Settings2,
   move: Move,
   grip: GripVertical,
+  share: Share,
+  "share-2": Share2,
+  more: EllipsisVertical,
+  smartphone: Smartphone,
+  "wifi-off": WifiOff,
+  sliders: SlidersHorizontal,
+  "check-square": SquareCheck,
+  refresh: RefreshCw,
 } satisfies Record<string, IconNode>;
 
 export type IconName = keyof typeof registry;

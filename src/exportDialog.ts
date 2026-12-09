@@ -3,7 +3,7 @@ import { producePdf } from "./exporter";
 import { icon } from "./icons";
 import { bus, selectedPageIdsInOrder, state, totalOverlayCount } from "./state";
 import { toast, openModal, withBusy } from "./ui";
-import { downloadBlob, escapeHtml, formatBytes, parsePageRange, storageGet, storageSet, toArrayBuffer } from "./util";
+import { canShareFiles, downloadBlob, escapeHtml, formatBytes, parsePageRange, shareFile, storageGet, storageSet, toArrayBuffer } from "./util";
 
 type Format = "pdf" | "images" | "word";
 type Scope = "all" | "selected" | "range";
@@ -90,6 +90,7 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
     `,
     footer: `
       <button class="btn" data-close>Hủy</button>
+      ${canShareFiles() ? `<button class="btn" id="export-share">${icon("share-2", 16)} Chia sẻ</button>` : ""}
       <button class="btn primary" id="export-go">${icon("download", 16)} Xuất tệp</button>`,
     onMount: ({ el }) => {
       const optionsEl = el.querySelector("#format-options") as HTMLElement;
@@ -197,7 +198,7 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
         }
       }
 
-      el.querySelector("#export-go")?.addEventListener("click", async () => {
+      const executeExport = async (mode: "download" | "share") => {
         const rawName = (el.querySelector("#export-name") as HTMLInputElement).value;
         const name = safeFileName(rawName);
 
@@ -226,22 +227,46 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
         handle.close();
 
         try {
-          await runExport(name, pageIds, prefs, password);
+          await runExport(name, pageIds, prefs, password, mode);
         } catch (error) {
           toast(error instanceof Error ? error.message : "Không thể xuất tệp.", "error");
         }
-      });
+      };
+
+      el.querySelector("#export-go")?.addEventListener("click", () => void executeExport("download"));
+      el.querySelector("#export-share")?.addEventListener("click", () => void executeExport("share"));
     },
   });
 }
 
-async function runExport(name: string, pageIds: string[] | undefined, prefs: Prefs, password: string) {
+async function deliverFile(blob: Blob, fileName: string, mode: "download" | "share", successMsg: string) {
+  if (mode === "share") {
+    const result = await shareFile(blob, fileName);
+    if (result === "shared") {
+      toast(`Đã chia sẻ ${fileName}`, "success");
+      return;
+    }
+    if (result === "cancelled") {
+      return;
+    }
+  }
+  downloadBlob(blob, fileName);
+  toast(successMsg, "success");
+}
+
+async function runExport(
+  name: string,
+  pageIds: string[] | undefined,
+  prefs: Prefs,
+  password: string,
+  mode: "download" | "share" = "download",
+) {
   if (prefs.format === "pdf") {
     const bytes = await withBusy("Đang tạo PDF...", () =>
       producePdf(pageIds, { optimize: prefs.optimize, password, restrict: prefs.restrict && Boolean(password) }),
     );
-    downloadBlob(new Blob([toArrayBuffer(bytes)], { type: "application/pdf" }), `${name}.pdf`);
-    toast(`Đã xuất ${name}.pdf (${formatBytes(bytes.byteLength)})`, "success");
+    const blob = new Blob([toArrayBuffer(bytes)], { type: "application/pdf" });
+    await deliverFile(blob, `${name}.pdf`, mode, `Đã xuất ${name}.pdf (${formatBytes(bytes.byteLength)})`);
     return;
   }
 
@@ -250,8 +275,13 @@ async function runExport(name: string, pageIds: string[] | undefined, prefs: Pre
       const bytes = await producePdf(pageIds);
       return api.toImages(bytes, { fileName: name, format: prefs.imageFormat, dpi: prefs.dpi, quality: prefs.quality });
     });
-    downloadBlob(new Blob([zip], { type: "application/zip" }), `${name}-images.zip`);
-    toast(`Đã xuất ảnh ${prefs.imageFormat.toUpperCase()} (${formatBytes(zip.byteLength)})`, "success");
+    const blob = new Blob([zip], { type: "application/zip" });
+    await deliverFile(
+      blob,
+      `${name}-images.zip`,
+      mode,
+      `Đã xuất ảnh ${prefs.imageFormat.toUpperCase()} (${formatBytes(zip.byteLength)})`,
+    );
     return;
   }
 
@@ -259,9 +289,8 @@ async function runExport(name: string, pageIds: string[] | undefined, prefs: Pre
     const bytes = await producePdf(pageIds);
     return api.toWord(bytes, { fileName: name, mode: prefs.wordMode });
   });
-  downloadBlob(
-    new Blob([docx], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }),
-    `${name}.docx`,
-  );
-  toast(`Đã xuất ${name}.docx (${formatBytes(docx.byteLength)})`, "success");
+  const blob = new Blob([docx], {
+    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  });
+  await deliverFile(blob, `${name}.docx`, mode, `Đã xuất ${name}.docx (${formatBytes(docx.byteLength)})`);
 }

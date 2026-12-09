@@ -30,7 +30,7 @@ import type { Overlay, PageItem, PdfTextItem, ToolId } from "./types";
 import { toast } from "./ui";
 import { clamp, rafThrottle } from "./util";
 
-const PAD = 36;
+const getPad = () => (window.innerWidth <= 768 ? 10 : 36);
 
 type Slot = {
   id: string;
@@ -79,8 +79,9 @@ function computeScale() {
   if (state.zoomMode === "manual") {
     return state.zoom;
   }
-  const availableW = Math.max(scroller.clientWidth - PAD * 2, 120);
-  const availableH = Math.max(scroller.clientHeight - PAD * 2, 120);
+  const pad = getPad();
+  const availableW = Math.max(scroller.clientWidth - pad * 2, 120);
+  const availableH = Math.max(scroller.clientHeight - pad * 2, 120);
 
   if (state.zoomMode === "fit-page") {
     const page = getPage(state.activePageId) ?? state.pages[0];
@@ -193,9 +194,10 @@ function layout(keepAnchor = false) {
 
 function renderRatio(slot: Slot) {
   let ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const maxPixels = window.innerWidth <= 768 ? 12_000_000 : 28_000_000;
   const pixels = slot.width * slot.height * ratio * ratio;
-  if (pixels > 28_000_000) {
-    ratio = Math.sqrt(28_000_000 / (slot.width * slot.height));
+  if (pixels > maxPixels) {
+    ratio = Math.sqrt(maxPixels / (slot.width * slot.height));
   }
   return ratio;
 }
@@ -394,7 +396,7 @@ export function scrollToPage(pageId: string, smooth = true) {
     return;
   }
   suppressActiveUntil = performance.now() + (smooth ? 700 : 150);
-  scroller.scrollTo({ top: slot.el.offsetTop - PAD + 12, behavior: smooth ? "smooth" : "auto" });
+  scroller.scrollTo({ top: Math.max(0, slot.el.offsetTop - getPad() + 8), behavior: smooth ? "smooth" : "auto" });
 }
 
 export function scrollToRect(pageId: string, rect: { x: number; y: number; h: number }) {
@@ -420,13 +422,56 @@ function pointOnSheet(event: PointerEvent, sheet: HTMLElement, clampToPage = tru
 }
 
 type Drag =
-  | { kind: "move"; pageId: string; id: string; original: Overlay; start: { x: number; y: number }; gesture: ReturnType<typeof beginGesture> }
-  | { kind: "box"; pageId: string; id: string; original: Overlay; handle: string; gesture: ReturnType<typeof beginGesture> }
-  | { kind: "point"; pageId: string; id: string; original: Overlay; handle: string; gesture: ReturnType<typeof beginGesture> }
-  | { kind: "scale"; pageId: string; id: string; original: Overlay; pivot: { x: number; y: number }; startDistance: number; gesture: ReturnType<typeof beginGesture> }
-  | { kind: "draw"; pageId: string; tool: ToolId; start: { x: number; y: number } };
+  | { kind: "move"; pageId: string; id: string; original: Overlay; start: { x: number; y: number }; startClient: { x: number; y: number }; startTime: number; pointerId: number; gesture: ReturnType<typeof beginGesture> }
+  | { kind: "box"; pageId: string; id: string; original: Overlay; handle: string; pointerId: number; gesture: ReturnType<typeof beginGesture> }
+  | { kind: "point"; pageId: string; id: string; original: Overlay; handle: string; pointerId: number; gesture: ReturnType<typeof beginGesture> }
+  | { kind: "scale"; pageId: string; id: string; original: Overlay; pivot: { x: number; y: number }; startDistance: number; pointerId: number; gesture: ReturnType<typeof beginGesture> }
+  | { kind: "draw"; pageId: string; tool: ToolId; start: { x: number; y: number }; pointerId: number };
 
 let drag: Drag | null = null;
+let lastTouchTap: { pageId: string; id: string; time: number } | null = null;
+
+type PinchState = {
+  startDist: number;
+  startScale: number;
+  ratio: number;
+  originX: number;
+  originY: number;
+  anchorX: number;
+  anchorY: number;
+  viewX: number;
+  viewY: number;
+};
+let pinch: PinchState | null = null;
+
+function cancelActiveDrag() {
+  const active = drag;
+  drag = null;
+  if (!active) {
+    return;
+  }
+  const sheet = getSheet(active.pageId);
+  if (sheet?.hasPointerCapture(active.pointerId)) {
+    sheet.releasePointerCapture(active.pointerId);
+  }
+  const slot = slots.get(active.pageId);
+  if (active.kind === "draw") {
+    if (slot) {
+      slot.draft = null;
+      slot.overlayKey = "";
+      renderOverlays(slot);
+    }
+    return;
+  }
+  const overlay = findOverlay(active.pageId, active.id);
+  if (overlay) {
+    Object.assign(overlay, structuredClone(active.original));
+    if (slot) {
+      slot.overlayKey = "";
+      renderOverlays(slot);
+    }
+  }
+}
 
 const flushOverlays = rafThrottle((pageId: string) => {
   const slot = slots.get(pageId);
@@ -440,7 +485,7 @@ function findOverlay(pageId: string, id: string) {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0) {
+  if (event.button !== 0 || pinch) {
     return;
   }
   const target = event.target as HTMLElement;
@@ -479,7 +524,7 @@ function onPointerDown(event: PointerEvent) {
       const handle = handleEl.dataset.handle ?? "";
       const gesture = beginGesture();
       if (handle === "p1" || handle === "p2") {
-        drag = { kind: "point", pageId: page.id, id: overlay.id, original: structuredClone(overlay), handle, gesture };
+        drag = { kind: "point", pageId: page.id, id: overlay.id, original: structuredClone(overlay), handle, pointerId: event.pointerId, gesture };
       } else if (handle === "scale") {
         const pivot = { x: (overlay as { x: number }).x, y: (overlay as { y: number }).y };
         const bounds = sheet.getBoundingClientRect();
@@ -492,10 +537,11 @@ function onPointerDown(event: PointerEvent) {
           original: structuredClone(overlay),
           pivot,
           startDistance: Math.max(Math.hypot(px, py), 8),
+          pointerId: event.pointerId,
           gesture,
         };
       } else {
-        drag = { kind: "box", pageId: page.id, id: overlay.id, original: structuredClone(overlay), handle, gesture };
+        drag = { kind: "box", pageId: page.id, id: overlay.id, original: structuredClone(overlay), handle, pointerId: event.pointerId, gesture };
       }
       return;
     }
@@ -514,6 +560,9 @@ function onPointerDown(event: PointerEvent) {
           id: overlay.id,
           original: structuredClone(overlay),
           start: pointOnSheet(event, sheet, false),
+          startClient: { x: event.clientX, y: event.clientY },
+          startTime: performance.now(),
+          pointerId: event.pointerId,
           gesture: beginGesture(),
         };
       }
@@ -539,7 +588,7 @@ function onPointerDown(event: PointerEvent) {
   if (DRAW_TOOLS.includes(state.tool)) {
     event.preventDefault();
     sheet.setPointerCapture(event.pointerId);
-    drag = { kind: "draw", pageId: page.id, tool: state.tool, start: point };
+    drag = { kind: "draw", pageId: page.id, tool: state.tool, start: point, pointerId: event.pointerId };
 
     if (state.tool === "pen") {
       slot.draft = makeOverlay("pen", { points: [point.x, point.y] });
@@ -553,7 +602,7 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onPointerMove(event: PointerEvent) {
-  if (!drag) {
+  if (!drag || pinch || event.pointerId !== drag.pointerId) {
     return;
   }
   const sheet = getSheet(drag.pageId);
@@ -663,11 +712,11 @@ function snapAngle(
 }
 
 function onPointerUp(event: PointerEvent) {
-  const finished = drag;
-  drag = null;
-  if (!finished) {
+  if (!drag || event.pointerId !== drag.pointerId) {
     return;
   }
+  const finished = drag;
+  drag = null;
 
   const sheet = getSheet(finished.pageId);
   if (sheet?.hasPointerCapture(event.pointerId)) {
@@ -679,8 +728,23 @@ function onPointerUp(event: PointerEvent) {
     if (state.groupSync && overlay?.groupId && JSON.stringify(overlay) !== JSON.stringify(finished.original)) {
       propagateGroup(finished.pageId, finished.id);
     }
-    if (finished.gesture.end()) {
+    const changed = finished.gesture.end();
+    if (changed) {
       bus.emit("pages");
+    } else if (
+      event.pointerType !== "mouse"
+      && finished.kind === "move"
+      && overlay?.type === "text"
+      && performance.now() - finished.startTime < 300
+      && Math.hypot(event.clientX - finished.startClient.x, event.clientY - finished.startClient.y) < 10
+    ) {
+      const now = performance.now();
+      if (lastTouchTap && lastTouchTap.pageId === finished.pageId && lastTouchTap.id === finished.id && now - lastTouchTap.time < 420) {
+        lastTouchTap = null;
+        startInlineEdit(finished.pageId, finished.id, beginGesture(), false);
+      } else {
+        lastTouchTap = { pageId: finished.pageId, id: finished.id, time: now };
+      }
     }
     return;
   }
@@ -911,6 +975,78 @@ export function initViewer(container: HTMLElement) {
     },
     { passive: false },
   );
+
+  // Thu phóng bằng hai ngón tay (pinch-to-zoom) mượt trên điện thoại & máy tính bảng
+  const touchDistance = (a: Touch, b: Touch) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+
+  scroller.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 2 || !state.pages.length) {
+        return;
+      }
+      cancelActiveDrag();
+      const [a, b] = [event.touches[0], event.touches[1]];
+      const dist = Math.max(touchDistance(a, b), 10);
+      const rect = scroller.getBoundingClientRect();
+      const viewX = (a.clientX + b.clientX) / 2 - rect.left;
+      const viewY = (a.clientY + b.clientY) / 2 - rect.top;
+      const originX = scroller.scrollLeft + viewX;
+      const originY = scroller.scrollTop + viewY;
+      pinch = {
+        startDist: dist,
+        startScale: state.scale,
+        ratio: 1,
+        originX,
+        originY,
+        anchorX: originX / Math.max(scroller.scrollWidth, 1),
+        anchorY: originY / Math.max(scroller.scrollHeight, 1),
+        viewX,
+        viewY,
+      };
+      list.style.transformOrigin = `${originX}px ${originY}px`;
+      list.style.willChange = "transform";
+    },
+    { passive: true },
+  );
+
+  scroller.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!pinch || event.touches.length !== 2) {
+        return;
+      }
+      event.preventDefault();
+      const dist = touchDistance(event.touches[0], event.touches[1]);
+      const minRatio = 0.25 / pinch.startScale;
+      const maxRatio = 4 / pinch.startScale;
+      pinch.ratio = clamp(dist / pinch.startDist, minRatio, maxRatio);
+      list.style.transform = `scale(${pinch.ratio})`;
+    },
+    { passive: false },
+  );
+
+  const endPinch = (event: TouchEvent) => {
+    if (!pinch || event.touches.length >= 2) {
+      return;
+    }
+    const completed = pinch;
+    pinch = null;
+    list.style.transform = "";
+    list.style.transformOrigin = "";
+    list.style.willChange = "";
+
+    if (Math.abs(completed.ratio - 1) > 0.03) {
+      const nextScale = clamp(completed.startScale * completed.ratio, 0.25, 4);
+      setZoomMode("manual", nextScale);
+      requestAnimationFrame(() => {
+        scroller.scrollLeft = Math.max(0, completed.anchorX * scroller.scrollWidth - completed.viewX);
+        scroller.scrollTop = Math.max(0, completed.anchorY * scroller.scrollHeight - completed.viewY);
+      });
+    }
+  };
+  scroller.addEventListener("touchend", endPinch, { passive: true });
+  scroller.addEventListener("touchcancel", endPinch, { passive: true });
 
   const resizeObserver = new ResizeObserver(() => {
     if (state.zoomMode !== "manual") {

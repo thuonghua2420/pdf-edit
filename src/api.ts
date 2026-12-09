@@ -17,7 +17,10 @@ async function postJson(path: string, body: unknown, fallbackMessage: string) {
       body: JSON.stringify(body),
     });
   } catch {
-    throw new ApiError("Không kết nối được máy chủ xử lý PDF. Hãy chạy `npm run dev` hoặc start-all.bat.");
+    const message = typeof navigator !== "undefined" && !navigator.onLine
+      ? "Bạn đang ngoại tuyến. Tính năng này cần kết nối máy chủ xử lý PDF."
+      : "Không kết nối được máy chủ xử lý PDF. Hãy chạy `npm run dev` hoặc start-all.bat.";
+    throw new ApiError(message);
   }
 
   if (!response.ok) {

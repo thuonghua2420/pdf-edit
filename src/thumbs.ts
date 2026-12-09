@@ -6,6 +6,7 @@ import {
   duplicatePages,
   insertBlankPage,
   movePages,
+  moveSelectedPages,
   requestReveal,
   rotatePages,
   selectAllPages,
@@ -40,6 +41,7 @@ let footerEl: HTMLElement;
 let dropLine: HTMLElement;
 let observer: IntersectionObserver;
 let draggingIds: string[] = [];
+let multiSelectMode = false;
 
 const THUMB_WIDTH = 176;
 
@@ -143,27 +145,38 @@ function renderHeader() {
     <div class="panel-header-actions">
       <button class="icon-btn" data-act="add-files" data-tip="Thêm tệp vào cuối" aria-label="Thêm tệp">${icon("file-plus-2", 18)}</button>
       <button class="icon-btn" data-act="blank" data-tip="Chèn trang trắng" aria-label="Chèn trang trắng" ${state.pages.length ? "" : "disabled"}>${icon("file-plus", 18)}</button>
+      <button class="icon-btn panel-close" data-panel-close aria-label="Đóng bảng trang">${icon("x", 18)}</button>
     </div>`;
 }
 
 function renderFooter() {
   const count = state.selectedPageIds.size;
   const disabled = state.pages.length ? "" : "disabled";
+  const canMove = state.pages.length > 1 ? "" : "disabled";
   footerEl.innerHTML = `
     <div class="thumb-selection">
-      <span>${count > 1 ? `Đã chọn <b>${count}</b> trang` : "Chọn nhiều trang: Ctrl / Shift + bấm"}</span>
+      <span>${
+        count > 1
+          ? `Đã chọn <b>${count}</b> trang`
+          : multiSelectMode
+            ? "Chạm trang để chọn / bỏ chọn nhiều trang"
+            : `<span class="desktop-only-inline">Chọn nhiều: Ctrl / Shift + bấm</span><span class="mobile-only-inline">Chạm “Chọn nhiều” để chọn nhiều trang</span>`
+      }</span>
       <div class="chip-row">
+        <button class="chip ${multiSelectMode ? "on" : ""}" data-act="toggle-multi" ${disabled}>${icon("check-square", 13)} Chọn nhiều</button>
         <button class="chip" data-act="select-all" ${disabled}>Tất cả</button>
         <button class="chip" data-act="select-odd" ${disabled}>Lẻ</button>
         <button class="chip" data-act="select-even" ${disabled}>Chẵn</button>
       </div>
     </div>
     <div class="thumb-toolbar">
-      <button class="icon-btn" data-act="rotate-left" data-tip="Xoay trái" ${disabled}>${icon("rotate-ccw", 18)}</button>
-      <button class="icon-btn" data-act="rotate-right" data-tip="Xoay phải" ${disabled}>${icon("rotate-cw", 18)}</button>
-      <button class="icon-btn" data-act="duplicate" data-tip="Nhân bản" ${disabled}>${icon("copy-plus", 18)}</button>
-      <button class="icon-btn" data-act="extract" data-tip="Tách thành PDF riêng" ${disabled}>${icon("scissors", 18)}</button>
-      <button class="icon-btn danger" data-act="delete" data-tip="Xóa trang" ${disabled}>${icon("trash", 18)}</button>
+      <button class="icon-btn" data-act="move-up" data-tip="Đưa lên trước" aria-label="Đưa trang lên trước" ${canMove}>${icon("arrow-up", 18)}</button>
+      <button class="icon-btn" data-act="move-down" data-tip="Đưa xuống sau" aria-label="Đưa trang xuống sau" ${canMove}>${icon("arrow-down", 18)}</button>
+      <button class="icon-btn" data-act="rotate-left" data-tip="Xoay trái" aria-label="Xoay trái" ${disabled}>${icon("rotate-ccw", 18)}</button>
+      <button class="icon-btn" data-act="rotate-right" data-tip="Xoay phải" aria-label="Xoay phải" ${disabled}>${icon("rotate-cw", 18)}</button>
+      <button class="icon-btn" data-act="duplicate" data-tip="Nhân bản" aria-label="Nhân bản" ${disabled}>${icon("copy-plus", 18)}</button>
+      <button class="icon-btn" data-act="extract" data-tip="Tách thành PDF riêng" aria-label="Tách PDF" ${disabled}>${icon("scissors", 18)}</button>
+      <button class="icon-btn danger" data-act="delete" data-tip="Xóa trang" aria-label="Xóa trang" ${disabled}>${icon("trash", 18)}</button>
     </div>`;
 }
 
@@ -270,6 +283,16 @@ async function handleAction(action: string) {
       requestReveal(id);
       break;
     }
+    case "toggle-multi":
+      multiSelectMode = !multiSelectMode;
+      renderFooter();
+      break;
+    case "move-up":
+      moveSelectedPages(-1);
+      break;
+    case "move-down":
+      moveSelectedPages(1);
+      break;
     case "select-all":
       selectAllPages();
       break;
@@ -302,6 +325,7 @@ async function handleAction(action: string) {
 
 export function initThumbs(root: HTMLElement) {
   root.innerHTML = `
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <div class="panel-header" id="thumb-header"></div>
     <div class="thumb-list" id="thumb-list">
       <div class="thumb-stack" id="thumb-stack"></div>
@@ -358,10 +382,14 @@ export function initThumbs(root: HTMLElement) {
 
     if (thumbEl) {
       const id = thumbEl.dataset.pageId ?? "";
-      const modified = event.ctrlKey || event.metaKey || event.shiftKey;
-      selectPage(id, { toggle: event.ctrlKey || event.metaKey, range: event.shiftKey });
+      const toggle = multiSelectMode || event.ctrlKey || event.metaKey;
+      const modified = toggle || event.shiftKey;
+      selectPage(id, { toggle, range: event.shiftKey });
       if (!modified) {
         requestReveal(id);
+        if (window.innerWidth <= 768) {
+          root.dispatchEvent(new CustomEvent("panel:close", { bubbles: true }));
+        }
       }
       thumbEl.focus({ preventScroll: true });
     }

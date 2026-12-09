@@ -233,7 +233,11 @@ function documentPanel() {
 
   if (!hasPages) {
     return `
-      <div class="panel-header"><div><h2>Thuộc tính</h2><p>Chưa có tài liệu</p></div></div>
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      <div class="panel-header">
+        <div><h2>Thuộc tính</h2><p>Chưa có tài liệu</p></div>
+        <button class="icon-btn panel-close" data-panel-close aria-label="Đóng bảng thuộc tính">${icon("x", 18)}</button>
+      </div>
       <div class="inspector-body">
         <div class="side-empty">
           ${icon("settings", 30)}
@@ -244,7 +248,11 @@ function documentPanel() {
   }
 
   return `
-    <div class="panel-header"><div><h2>Tài liệu</h2><p>${state.pages.length} trang · ${formatBytes(total)} · ${totalOverlayCount()} đối tượng đã thêm</p></div></div>
+    <div class="sheet-grabber" aria-hidden="true"></div>
+    <div class="panel-header">
+      <div><h2>Tài liệu</h2><p>${state.pages.length} trang · ${formatBytes(total)} · ${totalOverlayCount()} đối tượng đã thêm</p></div>
+      <button class="icon-btn panel-close" data-panel-close aria-label="Đóng bảng thuộc tính">${icon("x", 18)}</button>
+    </div>
     <div class="inspector-body">
       <section class="card">
         <header><h3>${icon("droplets", 16)} Dấu chìm</h3></header>
@@ -366,6 +374,7 @@ function overlayPanel(type: OverlayType, selected: boolean) {
   const selection = selectedOverlay();
 
   return `
+    <div class="sheet-grabber" aria-hidden="true"></div>
     <div class="panel-header">
       <div class="panel-title">
         <span class="panel-icon">${icon(info.icon, 18)}</span>
@@ -374,6 +383,7 @@ function overlayPanel(type: OverlayType, selected: boolean) {
           <p>${selected ? "Đang chọn trên trang" : "Cài đặt cho đối tượng mới"}</p>
         </div>
       </div>
+      <button class="icon-btn panel-close" data-panel-close aria-label="Đóng bảng thuộc tính">${icon("x", 18)}</button>
     </div>
     <div class="inspector-body">
       <p class="hint">${info.hint}</p>
@@ -399,7 +409,11 @@ function overlayPanel(type: OverlayType, selected: boolean) {
 
 function editTextPanel() {
   return `
-    <div class="panel-header"><div class="panel-title"><span class="panel-icon">${icon("edit-text", 18)}</span><div><h2>Sửa chữ gốc</h2><p>Chỉnh nội dung có sẵn trong PDF</p></div></div></div>
+    <div class="sheet-grabber" aria-hidden="true"></div>
+    <div class="panel-header">
+      <div class="panel-title"><span class="panel-icon">${icon("edit-text", 18)}</span><div><h2>Sửa chữ gốc</h2><p>Chỉnh nội dung có sẵn trong PDF</p></div></div>
+      <button class="icon-btn panel-close" data-panel-close aria-label="Đóng bảng thuộc tính">${icon("x", 18)}</button>
+    </div>
     <div class="inspector-body">
       <p class="hint">Bấm vào một dòng chữ trên trang để sửa. Màu chữ, màu nền được tự nhận từ trang; cỡ chữ để trống sẽ tự khớp với bản gốc.</p>
       <section class="card steps">
@@ -521,6 +535,9 @@ async function onAction(action: string) {
       if (selection?.overlay.groupId) removeOverlayGroup(selection.overlay.groupId);
       break;
     case "edit-text-content":
+      if (window.innerWidth <= 768) {
+        root.dispatchEvent(new CustomEvent("panel:close", { bubbles: true }));
+      }
       editSelectedText();
       break;
     case "rotate-all":

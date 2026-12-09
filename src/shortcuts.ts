@@ -219,7 +219,7 @@ export function initShortcuts() {
 
     switch (event.key) {
       case "Escape": {
-        const popover = document.querySelector(".popover");
+        const popover = document.querySelector(".popover-backdrop, .popover");
         if (popover) {
           popover.remove();
         } else if (state.search.open) {

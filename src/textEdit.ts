@@ -73,6 +73,12 @@ export function openTextEditBubble(options: {
   document.body.append(bubble);
 
   const place = () => {
+    if (window.innerWidth <= 640) {
+      bubble.style.left = "";
+      bubble.style.top = "";
+      hitEl.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
     const rect = hitEl.getBoundingClientRect();
     const bubbleRect = bubble.getBoundingClientRect();
     const below = rect.bottom + 10;
