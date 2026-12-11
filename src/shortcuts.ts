@@ -157,7 +157,7 @@ export function initShortcuts() {
       }
       if (key === "o") {
         event.preventDefault();
-        void pickFiles(".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg", true).then((files) => {
+        void pickFiles(".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif,application/pdf,image/*", true).then((files) => {
           if (files.length) {
             void importFiles(files);
           }

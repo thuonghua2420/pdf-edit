@@ -2,6 +2,7 @@ import type {
   DocSettings,
   FontInfo,
   ImageAsset,
+  ImagePageSource,
   Overlay,
   OverlayType,
   PageItem,
@@ -96,6 +97,7 @@ export type SearchHit = {
 
 export const state = {
   sources: new Map<string, SourcePdf>(),
+  imageSources: new Map<string, ImagePageSource>(),
   images: new Map<string, ImageAsset>(),
   pages: [] as PageItem[],
   activePageId: "",
@@ -195,14 +197,15 @@ function takeSnapshot(): Snapshot {
 
 function signature() {
   return JSON.stringify([
-    state.pages.map((page) => [page.id, page.rotation, page.sourceId, page.pageIndex, page.overlays]),
+    state.pages.map((page) => [page.id, page.rotation, page.sourceId, page.imageSourceId ?? null, page.pageIndex, page.overlays]),
     state.doc,
   ]);
 }
 
 function pushSnapshot(snapshot: Snapshot) {
   past.push(snapshot);
-  if (past.length > HISTORY_LIMIT) {
+  const limit = state.pages.length > 200 ? 25 : HISTORY_LIMIT;
+  while (past.length > limit) {
     past.shift();
   }
   future.length = 0;

@@ -1,5 +1,6 @@
 import { openExportDialog } from "./exportDialog";
 import { icon } from "./icons";
+import { disposeCanvas, isMobileRuntime, renderImagePageQueued } from "./imageEngine";
 import { importFiles } from "./importer";
 import {
   deletePages,
@@ -22,7 +23,7 @@ import { pickFiles } from "./ui";
 
 type Thumb = {
   el: HTMLElement;
-  canvas: HTMLCanvasElement;
+  img: HTMLImageElement;
   frame: HTMLElement;
   badge: HTMLElement;
   edits: HTMLElement;
@@ -30,10 +31,12 @@ type Thumb = {
   key: string;
   visible: boolean;
   rendering: boolean;
+  cancel: (() => void) | null;
 };
 
 const thumbs = new Map<string, Thumb>();
-const bitmapCache = new Map<string, HTMLCanvasElement>();
+/** Lưu URL ảnh thu nhỏ JPEG nén (~4 KB/trang) thay vì giữ hàng trăm canvas GPU trong RAM. */
+const thumbUrlCache = new Map<string, string>();
 let listEl: HTMLElement;
 let stackEl: HTMLElement;
 let headerEl: HTMLElement;
@@ -45,6 +48,30 @@ let multiSelectMode = false;
 
 const THUMB_WIDTH = 176;
 
+function clearThumbUrlCache() {
+  for (const url of thumbUrlCache.values()) {
+    URL.revokeObjectURL(url);
+  }
+  thumbUrlCache.clear();
+}
+
+function cacheThumbUrl(key: string, url: string) {
+  const existing = thumbUrlCache.get(key);
+  if (existing) {
+    thumbUrlCache.delete(key);
+    URL.revokeObjectURL(existing);
+  }
+  thumbUrlCache.set(key, url);
+  const maxEntries = isMobileRuntime() ? 80 : 220;
+  while (thumbUrlCache.size > maxEntries) {
+    const oldestKey = thumbUrlCache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    const oldestUrl = thumbUrlCache.get(oldestKey);
+    if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+    thumbUrlCache.delete(oldestKey);
+  }
+}
+
 function createThumb(page: PageItem): Thumb {
   const el = document.createElement("div");
   el.className = "thumb";
@@ -54,7 +81,7 @@ function createThumb(page: PageItem): Thumb {
   el.innerHTML = `
     <div class="thumb-source"></div>
     <div class="thumb-frame">
-      <canvas></canvas>
+      <img class="thumb-img" alt="" decoding="async" draggable="false" />
       <span class="thumb-badge"></span>
       <span class="thumb-edits"></span>
       <div class="thumb-actions">
@@ -66,7 +93,7 @@ function createThumb(page: PageItem): Thumb {
   const q = <T extends HTMLElement>(selector: string) => el.querySelector(selector) as T;
   const thumb: Thumb = {
     el,
-    canvas: q<HTMLCanvasElement>("canvas"),
+    img: q<HTMLImageElement>(".thumb-img"),
     frame: q(".thumb-frame"),
     badge: q(".thumb-badge"),
     edits: q(".thumb-edits"),
@@ -74,6 +101,7 @@ function createThumb(page: PageItem): Thumb {
     key: "",
     visible: false,
     rendering: false,
+    cancel: null,
   };
   thumbs.set(page.id, thumb);
   observer.observe(el);
@@ -81,50 +109,79 @@ function createThumb(page: PageItem): Thumb {
 }
 
 function thumbKey(page: PageItem) {
+  if (page.imageSourceId) {
+    return `img:${page.imageSourceId}:${page.rotation}`;
+  }
   return `${page.sourceId ?? "blank"}:${page.pageIndex}:${page.rotation}`;
+}
+
+function releaseThumb(thumb: Thumb) {
+  thumb.cancel?.();
+  thumb.cancel = null;
+  thumb.rendering = false;
+  if (thumb.img.hasAttribute("src")) {
+    thumb.img.removeAttribute("src");
+  }
+  thumb.key = "";
 }
 
 async function renderThumb(page: PageItem, thumb: Thumb) {
   const key = thumbKey(page);
-  if (thumb.key === key || thumb.rendering) {
+  if (!thumb.visible || thumb.key === key || thumb.rendering) {
     return;
   }
 
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const cached = bitmapCache.get(key);
-  const paint = (source: HTMLCanvasElement) => {
-    thumb.canvas.width = source.width;
-    thumb.canvas.height = source.height;
-    thumb.canvas.getContext("2d")?.drawImage(source, 0, 0);
-    thumb.key = key;
-  };
-
-  if (!page.sourceId) {
-    thumb.canvas.width = 1;
-    thumb.canvas.height = 1;
+  if (!page.sourceId && !page.imageSourceId) {
+    thumb.img.removeAttribute("src");
     thumb.key = key;
     return;
   }
+
+  const cached = thumbUrlCache.get(key);
   if (cached) {
-    paint(cached);
+    // Đưa mục vừa dùng lên cuối LRU
+    thumbUrlCache.delete(key);
+    thumbUrlCache.set(key, cached);
+    thumb.img.src = cached;
+    thumb.key = key;
     return;
   }
 
   thumb.rendering = true;
+  const offscreen = document.createElement("canvas");
+  disposeCanvas(offscreen);
   try {
-    const offscreen = document.createElement("canvas");
+    const ratio = isMobileRuntime() ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     const dims = pageDims(page);
-    await renderPage(page, offscreen, THUMB_WIDTH / dims.w, ratio).promise;
-    bitmapCache.set(key, offscreen);
-    if (bitmapCache.size > 400) {
-      bitmapCache.delete(bitmapCache.keys().next().value as string);
+    const targetW = Math.round(THUMB_WIDTH * ratio);
+    const targetH = Math.max(1, Math.round((THUMB_WIDTH * (dims.h / dims.w)) * ratio));
+
+    const handle = page.imageSourceId
+      ? renderImagePageQueued(page, offscreen, targetW, targetH)
+      : renderPage(page, offscreen, THUMB_WIDTH / dims.w, ratio);
+    thumb.cancel = handle.cancel;
+    await handle.promise;
+
+    if (!thumb.visible || thumbs.get(page.id) !== thumb || offscreen.width === 0) {
+      return;
     }
-    if (thumbs.get(page.id) === thumb) {
-      paint(offscreen);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      offscreen.toBlob(resolve, "image/jpeg", 0.72),
+    );
+    if (!blob || !thumb.visible || thumbs.get(page.id) !== thumb) {
+      return;
     }
+
+    const url = URL.createObjectURL(blob);
+    cacheThumbUrl(key, url);
+    thumb.img.src = url;
+    thumb.key = key;
   } catch {
     /* thumbnail lỗi không ảnh hưởng thao tác chính */
   } finally {
+    disposeCanvas(offscreen);
+    thumb.cancel = null;
     thumb.rendering = false;
   }
 
@@ -181,18 +238,27 @@ function renderFooter() {
 }
 
 function renderList() {
+  if (!state.pages.length) {
+    clearThumbUrlCache();
+  }
   const ids = new Set(state.pages.map((page) => page.id));
   for (const [id, thumb] of [...thumbs]) {
     if (!ids.has(id)) {
+      releaseThumb(thumb);
       observer.unobserve(thumb.el);
       thumb.el.remove();
       thumbs.delete(id);
     }
   }
 
+  const freshMount = stackEl.children.length === 0 && state.pages.length > 0;
+  const frag = freshMount ? document.createDocumentFragment() : null;
+
   state.pages.forEach((page, index) => {
     const thumb = thumbs.get(page.id) ?? createThumb(page);
-    if (stackEl.children[index] !== thumb.el) {
+    if (frag) {
+      frag.append(thumb.el);
+    } else if (stackEl.children[index] !== thumb.el) {
       stackEl.insertBefore(thumb.el, stackEl.children[index] ?? null);
     }
 
@@ -208,10 +274,14 @@ function renderList() {
     thumb.source.style.display = label ? "" : "none";
     thumb.source.title = label;
 
-    if (thumb.visible) {
+    if (thumb.visible && state.leftOpen) {
       void renderThumb(page, thumb);
     }
   });
+
+  if (frag) {
+    stackEl.append(frag);
+  }
 
   listEl.classList.toggle("is-empty", !state.pages.length);
   renderHeader();
@@ -272,7 +342,7 @@ function showDropLine(slot: number) {
 async function handleAction(action: string) {
   switch (action) {
     case "add-files": {
-      const files = await pickFiles(".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg");
+      const files = await pickFiles(".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif,application/pdf,image/*");
       if (files.length) {
         await importFiles(files);
       }
@@ -352,12 +422,14 @@ export function initThumbs(root: HTMLElement) {
           continue;
         }
         thumb.visible = entry.isIntersecting;
-        if (entry.isIntersecting) {
+        if (entry.isIntersecting && state.leftOpen) {
           void renderThumb(page, thumb);
+        } else if (!entry.isIntersecting) {
+          releaseThumb(thumb);
         }
       }
     },
-    { root: listEl, rootMargin: "400px 0px" },
+    { root: listEl, rootMargin: isMobileRuntime() ? "180px 0px" : "400px 0px" },
   );
 
   root.addEventListener("click", (event) => {
@@ -459,6 +531,20 @@ export function initThumbs(root: HTMLElement) {
   });
 
   bus.on("pages", renderList);
+  bus.on("ui", () => {
+    if (!state.leftOpen) {
+      for (const thumb of thumbs.values()) {
+        thumb.cancel?.();
+      }
+      return;
+    }
+    for (const page of state.pages) {
+      const thumb = thumbs.get(page.id);
+      if (thumb?.visible) {
+        void renderThumb(page, thumb);
+      }
+    }
+  });
   bus.on(["selection", "active"], () => {
     renderSelection();
     keepActiveVisible();

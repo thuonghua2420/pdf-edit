@@ -148,7 +148,7 @@ export function downloadBlob(blob: Blob, fileName: string) {
   document.body.append(link);
   link.click();
   link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
 }
 
 let shareSupportCache: boolean | null = null;

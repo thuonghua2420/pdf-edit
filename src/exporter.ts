@@ -13,11 +13,19 @@ import {
 import { api, type Redaction } from "./api";
 import { decorOverlays } from "./decor";
 import { LINE_HEIGHT, getReadyFont, loadFont } from "./fonts";
+import {
+  disposeCanvas,
+  encodeImagePageToJpeg,
+  resolveExportQuality,
+  yieldToUi,
+  type ImageQualityPreset,
+} from "./imageEngine";
 import { arrowHeadLength, arrowHeadPoints, arrowShaftEnd } from "./overlayRender";
-import { pageDims, state } from "./state";
-import type { Overlay, PageItem, TextOverlay } from "./types";
-import { hexToRgb01, stripDiacritics } from "./util";
 import { totalRotation } from "./pdfEngine";
+import { pageDims, state } from "./state";
+import { buildStreamingImagePdf } from "./streamPdf";
+import type { Overlay, PageItem, TextOverlay } from "./types";
+import { hexToRgb01, stripDiacritics, toArrayBuffer } from "./util";
 
 type Ctx = {
   doc: PDFDocument;
@@ -277,11 +285,20 @@ export type BuiltPdf = {
   redactions: Redaction[];
 };
 
-/** Dựng PDF từ các trang (mặc định: tất cả) kèm toàn bộ chỉnh sửa. */
-export async function buildPdf(pageIds?: string[]): Promise<BuiltPdf> {
-  const pages = pageIds
+export type BuildPdfOptions = {
+  imageQuality?: ImageQualityPreset;
+  onProgress?: (current: number, total: number) => void;
+};
+
+function resolveExportPages(pageIds?: string[]): PageItem[] {
+  return pageIds
     ? pageIds.map((id) => state.pages.find((page) => page.id === id)).filter((page): page is PageItem => Boolean(page))
     : state.pages;
+}
+
+/** Dựng PDF bằng pdf-lib (dùng cho tài liệu PDF hoặc hỗn hợp PDF + ảnh / có mật khẩu). */
+export async function buildPdf(pageIds?: string[], options: BuildPdfOptions = {}): Promise<BuiltPdf> {
+  const pages = resolveExportPages(pageIds);
   const doc = await PDFDocument.create();
   doc.registerFontkit(fontkit);
   doc.setTitle(state.fileName);
@@ -289,81 +306,129 @@ export async function buildPdf(pageIds?: string[]): Promise<BuiltPdf> {
   doc.setCreator("Support PDF");
 
   const ctx: Ctx = { doc, fonts: new Map(), fallbackFont: null, images: new Map() };
-  const sourceDocs = new Map<string, PDFDocument>();
   const redactions: Redaction[] = [];
 
-  // Sao chép mỗi nguồn MỘT lần cho tất cả trang cần dùng để tài nguyên dùng chung (font, ảnh) không bị nhân bản.
-  const wanted = new Map<string, number[]>();
+  // Sao chép theo từng nguồn PDF rồi giải phóng ngay sourceDoc để không giữ tất cả nguồn cùng lúc trên RAM.
+  const wantedBySource = new Map<string, number[]>();
   for (const page of pages) {
     if (page.sourceId) {
-      const list = wanted.get(page.sourceId) ?? [];
-      if (!list.includes(page.pageIndex)) {
-        list.push(page.pageIndex);
-      }
-      wanted.set(page.sourceId, list);
+      const list = wantedBySource.get(page.sourceId) ?? [];
+      list.push(page.pageIndex);
+      wantedBySource.set(page.sourceId, list);
     }
   }
-  const prepared = new Map<string, PDFPage>();
-  for (const [sourceId, indexes] of wanted) {
+
+  const preparedQueues = new Map<string, PDFPage[]>();
+  for (const [sourceId, rawIndexes] of wantedBySource) {
     const source = state.sources.get(sourceId);
     if (!source) {
       continue;
     }
     const sourceDoc = await PDFDocument.load(source.bytes.slice(0), { updateMetadata: false });
-    sourceDocs.set(sourceId, sourceDoc);
-    const copies = await doc.copyPages(sourceDoc, indexes);
-    indexes.forEach((pageIndex, position) => prepared.set(`${sourceId}:${pageIndex}`, copies[position]));
+    const copies = await doc.copyPages(sourceDoc, rawIndexes);
+    rawIndexes.forEach((pageIndex, pos) => {
+      const key = `${sourceId}:${pageIndex}`;
+      const bucket = preparedQueues.get(key) ?? [];
+      bucket.push(copies[pos]);
+      preparedQueues.set(key, bucket);
+    });
   }
 
-  for (const [index, page] of pages.entries()) {
-    let pdfPage: PDFPage;
+  const imagePageCount = pages.filter((page) => Boolean(page.imageSourceId)).length;
+  const quality = resolveExportQuality(options.imageQuality ?? "auto", Math.max(imagePageCount, 1));
+  const workCanvas = imagePageCount ? document.createElement("canvas") : null;
+  disposeCanvas(workCanvas);
 
-    if (!page.sourceId) {
-      pdfPage = doc.addPage([page.baseW, page.baseH]);
-    } else {
-      const key = `${page.sourceId}:${page.pageIndex}`;
-      let copied = prepared.get(key);
-      if (copied) {
-        prepared.delete(key);
+  try {
+    for (const [index, page] of pages.entries()) {
+      let pdfPage: PDFPage;
+      let drawPage: PageItem = page;
+
+      if (page.imageSourceId && workCanvas) {
+        const dims = pageDims(page);
+        pdfPage = doc.addPage([dims.w, dims.h]);
+        const { blob } = await encodeImagePageToJpeg(page, [], workCanvas, quality);
+        const jpegBytes = new Uint8Array(await blob.arrayBuffer());
+        const embedded = await doc.embedJpg(jpegBytes);
+        pdfPage.drawImage(embedded, { x: 0, y: 0, width: dims.w, height: dims.h });
+        // Ảnh đã được xoay sẵn trên canvas theo page.rotation nên trang PDF đích ở góc 0°
+        drawPage = { ...page, baseW: dims.w, baseH: dims.h, intrinsicRotate: 0, rotation: 0 };
+      } else if (!page.sourceId) {
+        pdfPage = doc.addPage([page.baseW, page.baseH]);
+        pdfPage.setRotation(degrees(totalRotation(page)));
       } else {
-        // Trang được nhân bản: cần một bản sao riêng để vẽ chỉnh sửa độc lập
-        const sourceDoc = sourceDocs.get(page.sourceId);
-        if (!sourceDoc) {
+        const key = `${page.sourceId}:${page.pageIndex}`;
+        const copied = preparedQueues.get(key)?.shift();
+        if (!copied) {
           continue;
         }
-        [copied] = await doc.copyPages(sourceDoc, [page.pageIndex]);
+        pdfPage = doc.addPage(copied);
+        pdfPage.setRotation(degrees(totalRotation(page)));
       }
-      pdfPage = doc.addPage(copied);
+
+      const drawable = [...page.overlays, ...decorOverlays(page, index, pages.length)];
+      for (const overlay of drawable) {
+        await drawOverlay(ctx, pdfPage, drawPage, overlay);
+        if (overlay.type === "redact") {
+          redactions.push({
+            pageIndex: index,
+            rect: [overlay.x, overlay.y, overlay.x + overlay.w, overlay.y + overlay.h],
+          });
+        }
+      }
+
+      if (index % 4 === 0 || index === pages.length - 1) {
+        options.onProgress?.(index + 1, pages.length);
+        await yieldToUi();
+      }
     }
 
-    pdfPage.setRotation(degrees(totalRotation(page)));
-
-    const drawable = [...page.overlays, ...decorOverlays(page, index, pages.length)];
-    for (const overlay of drawable) {
-      await drawOverlay(ctx, pdfPage, page, overlay);
-      if (overlay.type === "redact") {
-        redactions.push({
-          pageIndex: index,
-          rect: [overlay.x, overlay.y, overlay.x + overlay.w, overlay.y + overlay.h],
-        });
-      }
-    }
+    return { bytes: await doc.save(), redactions };
+  } finally {
+    disposeCanvas(workCanvas);
   }
-
-  return { bytes: await doc.save(), redactions };
 }
 
 export type PdfFinishOptions = {
   optimize?: boolean;
   password?: string;
   restrict?: boolean;
+  imageQuality?: ImageQualityPreset;
+  onProgress?: (current: number, total: number) => void;
 };
 
-/** PDF hoàn chỉnh: gồm cả bước che vĩnh viễn / nén / mật khẩu nếu cần. */
-export async function producePdf(pageIds?: string[], options: PdfFinishOptions = {}) {
-  const { bytes, redactions } = await buildPdf(pageIds);
-  if (!redactions.length && !options.optimize && !options.password) {
-    return bytes;
+/**
+ * Xuất PDF dạng Blob tối ưu RAM:
+ * - Nếu tài liệu gồm các trang ảnh / trang trắng và không cần bước máy chủ (mật khẩu / nén MuPDF):
+ *   dùng trình ghi PDF 1.4 streaming theo từng Blob JPEG -> xử lý mượt 100 - 1.000+ ảnh trên iPhone.
+ * - Nếu có trang PDF gốc hoặc cần đặt mật khẩu / nén: dùng pdf-lib + máy chủ MuPDF.
+ */
+export async function producePdfBlob(pageIds?: string[], options: PdfFinishOptions = {}): Promise<Blob> {
+  const pages = resolveExportPages(pageIds);
+  const hasPdfSource = pages.some((page) => Boolean(page.sourceId));
+  const hasImageSource = pages.some((page) => Boolean(page.imageSourceId));
+  const needsServerFinalize = Boolean(options.optimize || options.password);
+
+  if (!hasPdfSource && hasImageSource && !needsServerFinalize) {
+    return buildStreamingImagePdf(pages, {
+      title: state.fileName,
+      imageQuality: options.imageQuality,
+      onProgress: options.onProgress,
+    });
+  }
+
+  const { bytes, redactions } = await buildPdf(pageIds, {
+    imageQuality: options.imageQuality,
+    onProgress: options.onProgress,
+  });
+  if (!redactions.length && !needsServerFinalize) {
+    return new Blob([toArrayBuffer(bytes)], { type: "application/pdf" });
+  }
+
+  if (bytes.byteLength > 55 * 1024 * 1024) {
+    throw new Error(
+      "Tệp PDF vượt quá 55 MB nên không thể gửi lên máy chủ để nén/đặt mật khẩu. Hãy tắt nén/mật khẩu hoặc chọn chất lượng ảnh “Siêu nhẹ”.",
+    );
   }
 
   const output = await api.finalize(bytes, {
@@ -372,5 +437,11 @@ export async function producePdf(pageIds?: string[], options: PdfFinishOptions =
     password: options.password ?? "",
     restrict: Boolean(options.restrict),
   });
-  return new Uint8Array(output);
+  return new Blob([output], { type: "application/pdf" });
+}
+
+/** PDF hoàn chỉnh dạng Uint8Array (dùng cho API chuyển đổi sang ảnh/Word). */
+export async function producePdf(pageIds?: string[], options: PdfFinishOptions = {}) {
+  const blob = await producePdfBlob(pageIds, options);
+  return new Uint8Array(await blob.arrayBuffer());
 }

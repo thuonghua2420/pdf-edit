@@ -64,7 +64,7 @@ let lastShape: ToolId = "rect";
 
 const LOGO = `<svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="9" fill="url(#lg)"/><defs><linearGradient id="lg" x1="0" y1="0" x2="32" y2="32"><stop stop-color="#6366f1"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><path d="M10 7h8l5 5v13a1 1 0 0 1-1 1H10a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z" fill="#fff" fill-opacity=".95"/><path d="M18 7v5h5" fill="none" stroke="#6366f1" stroke-width="1.6" stroke-linejoin="round"/><path d="M12.5 17.5h7M12.5 21h4.5" stroke="#6366f1" stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
-const ACCEPT = ".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg";
+const ACCEPT = ".pdf,.doc,.docx,.rtf,.odt,.png,.jpg,.jpeg,.webp,.gif,.bmp,.heic,.heif,application/pdf,image/*";
 
 async function addFiles() {
   const files = await pickFiles(ACCEPT, true);
@@ -521,6 +521,7 @@ export function bootstrap(root: HTMLElement) {
     sheetBackdrop.hidden = !overlayOpen;
     renderActions();
     renderRail(rail);
+    bus.emit("ui");
   };
 
   sheetBackdrop.addEventListener("click", closeNarrowPanels);

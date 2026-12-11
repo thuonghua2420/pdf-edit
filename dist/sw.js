@@ -1,11 +1,11 @@
-const CACHE_VERSION = "76e8c905d5";
+const CACHE_VERSION = "3f53703bd4";
 const APP_CACHE = `support-pdf-app-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `support-pdf-runtime-${CACHE_VERSION}`;
 
 const PRECACHE_ASSETS = [
   "/",
-  "/assets/index-DPb7_NnY.css",
-  "/assets/index-Fozucj7o.js",
+  "/assets/index-BCUrWhlx.css",
+  "/assets/index-DId-kFZ8.js",
   "/assets/pdf.worker.min-yatZIOMy.mjs",
   "/icons/apple-touch-icon.png",
   "/icons/icon-192.png",

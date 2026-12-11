@@ -223,7 +223,9 @@ function positionGrid(current: string) {
 
 function documentPanel() {
   const { watermark, pageNumbers } = state.doc;
-  const total = [...state.sources.values()].reduce((sum, source) => sum + source.bytes.byteLength, 0);
+  const total =
+    [...state.sources.values()].reduce((sum, source) => sum + source.bytes.byteLength, 0)
+    + [...state.imageSources.values()].reduce((sum, source) => sum + source.file.size, 0);
   const hasPages = state.pages.length > 0;
   const fonts = textFonts();
   const familyOptions = (selected: string) =>

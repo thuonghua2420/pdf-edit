@@ -874,10 +874,12 @@ kbd {
   overflow: hidden;
 }
 
-.thumb-frame canvas {
+.thumb-frame canvas,
+.thumb-frame .thumb-img {
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: cover;
 }
 
 .thumb-badge {

@@ -1,6 +1,7 @@
 import { decorOverlays } from "./decor";
 import { LINE_HEIGHT, fontEpoch } from "./fonts";
 import { moveOverlay, normalizeRect, smoothStroke } from "./geo";
+import { disposeCanvas, isMobileRuntime, renderImagePageQueued } from "./imageEngine";
 import {
   addOverlay,
   addOverlayOnPages,
@@ -89,7 +90,10 @@ function computeScale() {
     return clamp(Math.min(availableW / dims.w, availableH / dims.h), 0.1, 4);
   }
 
-  const widest = Math.max(...state.pages.map((page) => pageDims(page).w));
+  let widest = 1;
+  for (const page of state.pages) {
+    widest = Math.max(widest, pageDims(page).w);
+  }
   return clamp(availableW / widest, 0.1, 4);
 }
 
@@ -108,11 +112,13 @@ function createSlot(page: PageItem): Slot {
     <div class="page-tag"></div>`;
 
   const q = <T extends HTMLElement>(selector: string) => el.querySelector(selector) as T;
+  const canvas = q<HTMLCanvasElement>(".page-canvas");
+  disposeCanvas(canvas);
   const slot: Slot = {
     id: page.id,
     el,
     sheet: q(".page-sheet"),
-    canvas: q<HTMLCanvasElement>(".page-canvas"),
+    canvas,
     textLayer: q(".text-layer"),
     searchLayer: q(".search-layer"),
     decorLayer: q(".decor-layer"),
@@ -137,6 +143,7 @@ function createSlot(page: PageItem): Slot {
 function removeSlot(slot: Slot) {
   window.clearTimeout(slot.renderTimer);
   slot.handle?.cancel();
+  disposeCanvas(slot.canvas);
   observer.unobserve(slot.el);
   slot.el.remove();
   slots.delete(slot.id);
@@ -150,13 +157,23 @@ function reconcile() {
     }
   }
 
-  state.pages.forEach((page, index) => {
-    const slot = slots.get(page.id) ?? createSlot(page);
-    if (list.children[index] !== slot.el) {
-      list.insertBefore(slot.el, list.children[index] ?? null);
-    }
-    slot.tag.textContent = `${index + 1} / ${state.pages.length}`;
-  });
+  if (!list.children.length && state.pages.length) {
+    const frag = document.createDocumentFragment();
+    state.pages.forEach((page, index) => {
+      const slot = slots.get(page.id) ?? createSlot(page);
+      slot.tag.textContent = `${index + 1} / ${state.pages.length}`;
+      frag.append(slot.el);
+    });
+    list.append(frag);
+  } else {
+    state.pages.forEach((page, index) => {
+      const slot = slots.get(page.id) ?? createSlot(page);
+      if (list.children[index] !== slot.el) {
+        list.insertBefore(slot.el, list.children[index] ?? null);
+      }
+      slot.tag.textContent = `${index + 1} / ${state.pages.length}`;
+    });
+  }
 
   layout();
 }
@@ -194,12 +211,12 @@ function layout(keepAnchor = false) {
 
 function renderRatio(slot: Slot) {
   let ratio = Math.min(window.devicePixelRatio || 1, 2);
-  const maxPixels = window.innerWidth <= 768 ? 12_000_000 : 28_000_000;
+  const maxPixels = isMobileRuntime() ? 3_600_000 : 20_000_000;
   const pixels = slot.width * slot.height * ratio * ratio;
   if (pixels > maxPixels) {
-    ratio = Math.sqrt(maxPixels / (slot.width * slot.height));
+    ratio = Math.sqrt(maxPixels / Math.max(slot.width * slot.height, 1));
   }
-  return ratio;
+  return Math.max(ratio, 0.25);
 }
 
 function scheduleCanvasRender(slot: Slot) {
@@ -208,7 +225,8 @@ function scheduleCanvasRender(slot: Slot) {
     return;
   }
 
-  if (!page.sourceId) {
+  if (!page.sourceId && !page.imageSourceId) {
+    disposeCanvas(slot.canvas);
     slot.canvas.style.visibility = "hidden";
     slot.renderKey = "blank";
     return;
@@ -216,7 +234,9 @@ function scheduleCanvasRender(slot: Slot) {
   slot.canvas.style.visibility = "";
 
   const ratio = renderRatio(slot);
-  const key = `${page.sourceId}:${page.pageIndex}:${page.rotation}:${slot.width.toFixed(1)}:${ratio.toFixed(2)}`;
+  const key = page.imageSourceId
+    ? `img:${page.imageSourceId}:${page.rotation}:${slot.width.toFixed(1)}:${ratio.toFixed(2)}`
+    : `pdf:${page.sourceId}:${page.pageIndex}:${page.rotation}:${slot.width.toFixed(1)}:${ratio.toFixed(2)}`;
   if (key === slot.renderKey) {
     return;
   }
@@ -226,17 +246,25 @@ function scheduleCanvasRender(slot: Slot) {
     slot.handle?.cancel();
     const next = document.createElement("canvas");
     next.className = "page-canvas";
-    const handle = renderPage(page, next, slot.width / pageDims(page).w, ratio);
+    disposeCanvas(next);
+
+    const handle: RenderHandle = page.imageSourceId
+      ? renderImagePageQueued(page, next, slot.width * ratio, slot.height * ratio)
+      : renderPage(page, next, slot.width / pageDims(page).w, ratio);
     slot.handle = handle;
     try {
       await handle.promise;
     } catch {
+      disposeCanvas(next);
       return;
     }
-    if (slot.handle !== handle || !slots.has(slot.id)) {
+    if (slot.handle !== handle || !slots.has(slot.id) || !slot.visible) {
+      disposeCanvas(next);
       return;
     }
-    slot.canvas.replaceWith(next);
+    const previous = slot.canvas;
+    previous.replaceWith(next);
+    disposeCanvas(previous);
     slot.canvas = next;
     slot.renderKey = key;
     slot.handle = null;
@@ -251,8 +279,13 @@ function releaseCanvas(slot: Slot) {
   if (slot.renderKey && slot.renderKey !== "blank") {
     const blank = document.createElement("canvas");
     blank.className = "page-canvas";
-    slot.canvas.replaceWith(blank);
+    disposeCanvas(blank);
+    const previous = slot.canvas;
+    previous.replaceWith(blank);
+    disposeCanvas(previous);
     slot.canvas = blank;
+  } else {
+    disposeCanvas(slot.canvas);
   }
   slot.renderKey = "";
   slot.overlayKey = "";
@@ -928,7 +961,7 @@ export function initViewer(container: HTMLElement) {
         }
       }
     },
-    { root: scroller, rootMargin: "900px 0px" },
+    { root: scroller, rootMargin: isMobileRuntime() ? "360px 0px" : "900px 0px" },
   );
 
   list.addEventListener("pointerdown", onPointerDown);

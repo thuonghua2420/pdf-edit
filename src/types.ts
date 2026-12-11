@@ -108,10 +108,27 @@ export type SourcePdf = {
   pdfDoc: pdfjs.PDFDocumentProxy;
 };
 
+/** Nguồn ảnh gốc giữ trực tiếp dưới dạng File/Blob trên đĩa (không tải hết vào RAM). */
+export type ImagePageSource = {
+  id: string;
+  file: Blob;
+  fileName: string;
+  mime: string;
+  /** Kích thước hiển thị (px) sau khi tính EXIF orientation. */
+  pixelW: number;
+  pixelH: number;
+  /** EXIF orientation 1..8 (1 = thẳng đứng). */
+  orientation: number;
+  /** True nếu là JPEG 8-bit 3 kênh (RGB/YCbCr) có thể nhúng thẳng không cần giải mã lại. */
+  jpegRgb8: boolean;
+};
+
 export type PageItem = {
   id: string;
-  /** null = trang trắng do người dùng chèn. */
+  /** null = trang trắng hoặc trang ảnh gốc. */
   sourceId: string | null;
+  /** Nếu có: trang được tạo từ ảnh gốc (đọc lười theo viewport & xuất streaming). */
+  imageSourceId?: string | null;
   sourceName: string;
   pageIndex: number;
   /** Kích thước (pt) khi người dùng chưa xoay thêm — đã gồm góc xoay gốc của PDF. */

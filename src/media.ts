@@ -1,3 +1,4 @@
+import { disposeCanvas } from "./imageEngine";
 import { addOverlay, makeOverlay } from "./ops";
 import { getPage, pageDims, state } from "./state";
 import type { ImageAsset } from "./types";
@@ -12,42 +13,62 @@ function loadImage(url: string) {
   });
 }
 
-/** Đăng ký ảnh vào kho; ảnh không phải PNG/JPG được chuyển sang PNG. */
+const MAX_OVERLAY_DIM = 2048;
+
+/** Đăng ký ảnh vào kho; tự thu gọn ảnh quá lớn và chuyển định dạng lạ sang PNG/JPEG để tiết kiệm RAM. */
 export async function registerImage(blob: Blob): Promise<ImageAsset> {
+  const probeUrl = URL.createObjectURL(blob);
   let bytes: Uint8Array;
   let mime: ImageAsset["mime"];
+  let width = 300;
+  let height = 150;
 
-  if (blob.type === "image/png" || blob.type === "image/jpeg") {
-    bytes = new Uint8Array(await blob.arrayBuffer());
-    mime = blob.type;
-  } else {
-    const probeUrl = URL.createObjectURL(blob);
-    try {
-      const image = await loadImage(probeUrl);
+  try {
+    const image = await loadImage(probeUrl);
+    const natW = image.naturalWidth || 300;
+    const natH = image.naturalHeight || 150;
+    const nativeSupported = blob.type === "image/png" || blob.type === "image/jpeg";
+    const needsResize = Math.max(natW, natH) > MAX_OVERLAY_DIM;
+
+    if (nativeSupported && !needsResize) {
+      bytes = new Uint8Array(await blob.arrayBuffer());
+      mime = blob.type as ImageAsset["mime"];
+      width = natW;
+      height = natH;
+    } else {
+      const scale = needsResize ? MAX_OVERLAY_DIM / Math.max(natW, natH) : 1;
+      width = Math.max(1, Math.round(natW * scale));
+      height = Math.max(1, Math.round(natH * scale));
       const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth || 300;
-      canvas.height = image.naturalHeight || 150;
-      canvas.getContext("2d")?.drawImage(image, 0, 0);
-      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-      if (!png) {
-        throw new Error("Không chuyển được ảnh sang PNG.");
+      canvas.width = width;
+      canvas.height = height;
+      try {
+        canvas.getContext("2d")?.drawImage(image, 0, 0, width, height);
+        const targetMime: ImageAsset["mime"] = blob.type === "image/jpeg" ? "image/jpeg" : "image/png";
+        const encoded = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, targetMime, targetMime === "image/jpeg" ? 0.88 : undefined),
+        );
+        if (!encoded) {
+          throw new Error("Không chuyển được ảnh sang định dạng phù hợp.");
+        }
+        bytes = new Uint8Array(await encoded.arrayBuffer());
+        mime = targetMime;
+      } finally {
+        disposeCanvas(canvas);
       }
-      bytes = new Uint8Array(await png.arrayBuffer());
-      mime = "image/png";
-    } finally {
-      URL.revokeObjectURL(probeUrl);
     }
+  } finally {
+    URL.revokeObjectURL(probeUrl);
   }
 
   const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
-  const image = await loadImage(url);
   const asset: ImageAsset = {
     id: uid(),
     bytes,
     mime,
     url,
-    width: image.naturalWidth,
-    height: image.naturalHeight,
+    width,
+    height,
   };
   state.images.set(asset.id, asset);
   return asset;

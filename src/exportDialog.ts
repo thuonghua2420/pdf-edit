@@ -1,9 +1,10 @@
 import { api } from "./api";
-import { producePdf } from "./exporter";
+import { producePdf, producePdfBlob } from "./exporter";
 import { icon } from "./icons";
+import type { ImageQualityPreset } from "./imageEngine";
 import { bus, selectedPageIdsInOrder, state, totalOverlayCount } from "./state";
-import { toast, openModal, withBusy } from "./ui";
-import { canShareFiles, downloadBlob, escapeHtml, formatBytes, parsePageRange, shareFile, storageGet, storageSet, toArrayBuffer } from "./util";
+import { openModal, toast, updateBusy, withBusy } from "./ui";
+import { canShareFiles, downloadBlob, escapeHtml, formatBytes, parsePageRange, shareFile, storageGet, storageSet } from "./util";
 
 type Format = "pdf" | "images" | "word";
 type Scope = "all" | "selected" | "range";
@@ -12,6 +13,7 @@ type Prefs = {
   format: Format;
   optimize: boolean;
   restrict: boolean;
+  imageQuality: ImageQualityPreset;
   imageFormat: "png" | "jpg";
   dpi: number;
   quality: number;
@@ -22,6 +24,7 @@ const defaultPrefs: Prefs = {
   format: "pdf",
   optimize: false,
   restrict: false,
+  imageQuality: "auto",
   imageFormat: "png",
   dpi: 150,
   quality: 90,
@@ -47,6 +50,7 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
     (sum, page) => sum + page.overlays.filter((overlay) => overlay.type === "redact").length,
     0,
   );
+  const imagePageCount = state.pages.filter((page) => Boolean(page.imageSourceId)).length;
 
   const formatCard = (format: Format, iconName: "file-text" | "file-image" | "file-word", title: string, text: string) => `
     <label class="format-card ${prefs.format === format ? "on" : ""}">
@@ -106,7 +110,20 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
         if (prefs.format === "pdf") {
           optionsEl.innerHTML = `
             <div class="option-group">
-              <label class="check-row"><input type="checkbox" id="opt-optimize" ${prefs.optimize ? "checked" : ""} /><span><b>Tối ưu dung lượng</b><small>Nén dữ liệu và loại bỏ phần dư thừa</small></span></label>
+              ${
+                imagePageCount > 0
+                  ? `<div class="field">
+                      <span class="field-label">Chất lượng ảnh trong PDF <small>(${imagePageCount} trang ảnh)</small></span>
+                      <select id="opt-image-quality">
+                        <option value="auto" ${prefs.imageQuality === "auto" ? "selected" : ""}>Tự động — tối ưu nét &amp; RAM (khuyên dùng)</option>
+                        <option value="high" ${prefs.imageQuality === "high" ? "selected" : ""}>Sắc nét — tối đa 2000px</option>
+                        <option value="balanced" ${prefs.imageQuality === "balanced" ? "selected" : ""}>Cân bằng — tối đa 1500px</option>
+                        <option value="compact" ${prefs.imageQuality === "compact" ? "selected" : ""}>Siêu nhẹ — tối đa 1120px (hàng trăm ảnh)</option>
+                      </select>
+                    </div>`
+                  : ""
+              }
+              <label class="check-row"><input type="checkbox" id="opt-optimize" ${prefs.optimize ? "checked" : ""} /><span><b>Tối ưu dung lượng</b><small>Nén dữ liệu và loại bỏ phần dư thừa (qua máy chủ)</small></span></label>
               <div class="field">
                 <span class="field-label"><span class="label-main">${icon("lock", 14)} Mật khẩu mở tệp</span><small>(tùy chọn)</small></span>
                 <input type="password" id="opt-password" autocomplete="new-password" placeholder="Để trống nếu không cần" value="${escapeHtml(password)}" />
@@ -156,6 +173,8 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
           }
         } else if (target.id === "opt-optimize") {
           prefs.optimize = target.checked;
+        } else if (target.id === "opt-image-quality") {
+          prefs.imageQuality = target.value as ImageQualityPreset;
         } else if (target.id === "opt-restrict") {
           prefs.restrict = target.checked;
         } else if (target.id === "opt-image-format") {
@@ -262,11 +281,18 @@ async function runExport(
   mode: "download" | "share" = "download",
 ) {
   if (prefs.format === "pdf") {
-    const bytes = await withBusy("Đang tạo PDF...", () =>
-      producePdf(pageIds, { optimize: prefs.optimize, password, restrict: prefs.restrict && Boolean(password) }),
+    const blob = await withBusy("Đang tạo PDF...", () =>
+      producePdfBlob(pageIds, {
+        optimize: prefs.optimize,
+        password,
+        restrict: prefs.restrict && Boolean(password),
+        imageQuality: prefs.imageQuality,
+        onProgress: (current, total) => {
+          updateBusy(`Đang tạo PDF (${current} / ${total} trang)...`);
+        },
+      }),
     );
-    const blob = new Blob([toArrayBuffer(bytes)], { type: "application/pdf" });
-    await deliverFile(blob, `${name}.pdf`, mode, `Đã xuất ${name}.pdf (${formatBytes(bytes.byteLength)})`);
+    await deliverFile(blob, `${name}.pdf`, mode, `Đã xuất ${name}.pdf (${formatBytes(blob.size)})`);
     return;
   }
 
