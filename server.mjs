@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import mupdf from "mupdf";
 
@@ -44,26 +46,37 @@ function contentDisposition(fileName) {
 }
 
 function sendPdf(response, bytes, fileName) {
-  response.writeHead(200, {
-    "Content-Type": "application/pdf",
-    "Content-Disposition": contentDisposition(fileName),
-    "Content-Length": bytes.length,
-    "Cache-Control": "no-store",
-  });
-  response.end(bytes);
+  return sendBinary(response, bytes, "application/pdf", fileName);
 }
 
-function sendBinary(response, bytes, contentTypeValue, fileName) {
+async function sendBinary(response, bytes, contentTypeValue, fileName) {
   response.writeHead(200, {
     "Content-Type": contentTypeValue,
     "Content-Disposition": contentDisposition(fileName),
-    "Content-Length": bytes.length,
+    ...(process.env.VERCEL ? {} : { "Content-Length": bytes.length }),
     "Cache-Control": "no-store",
   });
-  response.end(bytes);
+  // Stream large exports instead of exceeding Vercel's buffered response limit.
+  function* chunks() {
+    for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
+      yield bytes.subarray(offset, offset + 64 * 1024);
+    }
+  }
+  await pipeline(Readable.from(chunks()), response);
 }
 
 function readJson(request) {
+  // Vercel parses JSON before invoking a Node handler; its stream is already consumed.
+  if (request.body !== undefined) {
+    try {
+      const body = request.body;
+      return Promise.resolve(typeof body === "string" || Buffer.isBuffer(body)
+        ? JSON.parse(body.toString())
+        : body);
+    } catch {
+      return Promise.reject(new Error("Dữ liệu gửi lên không hợp lệ."));
+    }
+  }
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];
@@ -1361,7 +1374,7 @@ function serveStatic(request, response, pathname) {
   fs.createReadStream(filePath).pipe(response);
 }
 
-const server = http.createServer(async (request, response) => {
+export async function handleRequest(request, response) {
   const url = new URL(request.url || "/", `http://${request.headers.host || "127.0.0.1"}`);
 
   if (request.method === "OPTIONS") {
@@ -1407,7 +1420,7 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/api/finalize" && request.method === "POST") {
     try {
       const payload = await readJson(request);
-      sendPdf(response, finalizePdf(payload), "output.pdf");
+      await sendPdf(response, finalizePdf(payload), "output.pdf");
     } catch (error) {
       sendJson(response, 400, {
         error: error instanceof Error ? error.message : "Không thể hoàn tất PDF.",
@@ -1419,7 +1432,7 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/api/unlock" && request.method === "POST") {
     try {
       const payload = await readJson(request);
-      sendPdf(response, unlockPdf(payload), "unlocked.pdf");
+      await sendPdf(response, unlockPdf(payload), "unlocked.pdf");
     } catch (error) {
       sendJson(response, error?.code ? 401 : 400, {
         code: error?.code,
@@ -1433,7 +1446,7 @@ const server = http.createServer(async (request, response) => {
     try {
       const payload = await readJson(request);
       const output = editText(payload);
-      sendPdf(response, output, "edited-text.pdf");
+      await sendPdf(response, output, "edited-text.pdf");
     } catch (error) {
       sendJson(response, 400, {
         error: error instanceof Error ? error.message : "Không thể sửa text PDF.",
@@ -1447,7 +1460,7 @@ const server = http.createServer(async (request, response) => {
       const payload = await readJson(request);
       const output = pdfToImages(payload);
       const fileName = `${sanitizeFileBaseName(payload.fileName, "pdf-pages")}-images.zip`;
-      sendBinary(response, output, "application/zip", fileName);
+      await sendBinary(response, output, "application/zip", fileName);
     } catch (error) {
       sendJson(response, 400, {
         error: error instanceof Error ? error.message : "Không thể chuyển PDF sang hình ảnh.",
@@ -1461,7 +1474,7 @@ const server = http.createServer(async (request, response) => {
       const payload = await readJson(request);
       const output = pdfToWord(payload);
       const fileName = `${sanitizeFileBaseName(payload.fileName, "converted")}.docx`;
-      sendBinary(
+      await sendBinary(
         response,
         output,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1480,7 +1493,7 @@ const server = http.createServer(async (request, response) => {
       const payload = await readJson(request);
       const output = await wordToPdf(payload);
       const fileName = `${sanitizeFileBaseName(payload.fileName, "word-file")}.pdf`;
-      sendPdf(response, output, fileName);
+      await sendPdf(response, output, fileName);
     } catch (error) {
       sendJson(response, 400, {
         error: error instanceof Error ? error.message : "Không thể chuyển Word sang PDF.",
@@ -1495,9 +1508,13 @@ const server = http.createServer(async (request, response) => {
   }
 
   sendJson(response, 405, { error: "Method không được hỗ trợ." });
-});
+}
 
-const host = process.env.PDF_SERVER_HOST || "127.0.0.1";
-server.listen(port, host, () => {
-  console.log(`PDF engine listening on http://${host}:${port}`);
-});
+// Importing the Vercel handler must not start a second HTTP listener.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = http.createServer(handleRequest);
+  const host = process.env.PDF_SERVER_HOST || "127.0.0.1";
+  server.listen(port, host, () => {
+    console.log(`PDF engine listening on http://${host}:${port}`);
+  });
+}

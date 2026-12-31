@@ -25,9 +25,17 @@ async function postJson(path: string, body: unknown, fallbackMessage: string) {
 
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
-    throw new ApiError(payload?.error || fallbackMessage, payload?.code);
+    const message = response.status === 404
+      ? "Chưa có dịch vụ xử lý PDF tại địa chỉ này. Hãy cập nhật bản triển khai rồi thử lại."
+      : response.status === 413
+        ? "Tệp vượt giới hạn gửi lên máy chủ. Hãy giảm số trang hoặc xuất PDF không bật tối ưu/mật khẩu."
+        : fallbackMessage;
+    throw new ApiError(payload?.error || message, payload?.code);
   }
 
+  if (response.headers.get("Content-Type")?.includes("text/html")) {
+    throw new ApiError("Máy chủ trả về trang web thay vì tệp. Hãy kiểm tra dịch vụ xử lý PDF.");
+  }
   return response.arrayBuffer();
 }
 
