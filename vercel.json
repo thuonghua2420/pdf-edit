@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/[...path].js": {
+      "maxDuration": 300,
+      "includeFiles": "node_modules/mupdf/dist/**"
+    }
+  },
   "headers": [
     {
       "source": "/sw.js",

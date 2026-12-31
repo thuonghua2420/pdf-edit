@@ -259,18 +259,47 @@ export function openExportDialog(options: { scope?: Scope } = {}) {
 }
 
 async function deliverFile(blob: Blob, fileName: string, mode: "download" | "share", successMsg: string) {
-  if (mode === "share") {
-    const result = await shareFile(blob, fileName);
-    if (result === "shared") {
-      toast(`Đã chia sẻ ${fileName}`, "success");
-      return;
-    }
-    if (result === "cancelled") {
-      return;
-    }
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (mode === "download" && !ios) {
+    downloadBlob(blob, fileName);
+    toast(successMsg, "success");
+    return;
   }
-  downloadBlob(blob, fileName);
-  toast(successMsg, "success");
+
+  // Exporting can take longer than the browser's user-activation window.
+  // Keep the completed file available and share/save from a fresh user gesture.
+  const url = URL.createObjectURL(blob);
+  openModal({
+    title: "Tệp đã sẵn sàng",
+    subtitle: `${fileName} · ${formatBytes(blob.size)}`,
+    body: `<p class="modal-text">${ios
+      ? "Nhấn Chia sẻ rồi chọn Lưu vào Tệp để lưu trên iPhone/iPad, hoặc nhấn Tải xuống."
+      : "Nhấn Chia sẻ để gửi tệp hoặc Tải xuống để lưu vào máy."}</p>`,
+    footer: `
+      <button class="btn" data-close>Đóng</button>
+      <a class="btn" href="${escapeHtml(url)}" download="${escapeHtml(fileName)}" target="_blank" rel="noopener">${icon("download", 16)} Tải xuống</a>
+      ${canShareFiles() ? `<button class="btn primary" id="save-share">${icon("share-2", 16)} Chia sẻ</button>` : ""}`,
+    onClose: () => {
+      window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+    },
+    onMount: ({ el }) => {
+      const button = el.querySelector<HTMLButtonElement>("#save-share");
+      button?.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const result = await shareFile(blob, fileName);
+          if (result === "shared") {
+            toast(`Đã chia sẻ ${fileName}`, "success");
+          } else if (result === "unsupported") {
+            toast("Không thể chia sẻ tệp này. Hãy nhấn Tải xuống để lưu.", "info");
+          }
+        } finally {
+          button.disabled = false;
+        }
+      });
+    },
+  });
 }
 
 async function runExport(
